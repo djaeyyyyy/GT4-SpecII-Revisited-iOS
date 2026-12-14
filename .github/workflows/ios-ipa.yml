@@ -1,0 +1,73 @@
+name: Build iOS Unsigned IPA (Spec II)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'iOS Bundle Identifier'
+        required: false
+        default: 'org.gt4revisited.gt4r.specii'
+  push:
+    branches:
+      - ReSpecII
+    paths:
+      - '.github/workflows/ios-ipa.yml'
+      - 'packaging/Info-iOS.plist.in'
+      - 'src/**'
+      - 'cmake/**'
+      - 'patches/**'
+      - 'CMakeLists.txt'
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (Xcode iOS arm64)
+        run: |
+          cmake -S . -B build-xcode -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+
+      - name: Build gt4r.app (unsigned)
+        run: |
+          cmake --build build-xcode --config Release --target gt4r -- \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -quiet
+
+      - name: Package unsigned IPA
+        env:
+          TARGET_BUNDLE_ID: ${{ inputs.bundle_id || 'org.gt4revisited.gt4r.specii' }}
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find build-xcode -maxdepth 4 -type d -name "gt4r.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: gt4r.app not found inside build-xcode"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+
+          rm -rf dist gt4-specii-unsigned.ipa
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/gt4r.app
+
+          PLIST="dist/Payload/gt4r.app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $TARGET_BUNDLE_ID" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLName $TARGET_BUNDLE_ID" "$PLIST" || true
+
+          (cd dist && zip -qry ../gt4-specii-unsigned.ipa Payload)
+          ls -lh gt4-specii-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gt4-specii-unsigned-ipa
+          path: gt4-specii-unsigned.ipa
+          retention-days: 14
