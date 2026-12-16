@@ -1,48 +1,95 @@
-name: ios-ipa
+name: Build iOS Unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner (use intel if arm64 queue is congested)"
+        type: choice
+        default: macos-15-intel
+        options: [macos-15-intel, macos-15, macos-26-intel, macos-26]
+      build_type:
+        description: "CMake build type"
+        type: choice
+        default: Release
+        options: [Release, RelWithDebInfo]
+  push:
+    branches:
+      - feat-32exp
+    paths:
+      - "src/**"
+      - "CMakeLists.txt"
+      - "packaging/**"
+      - "patches/**"
+      - ".github/workflows/ios-ipa.yml"
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  ios-ipa:
-    runs-on: macos-15
+  build-ios-ipa:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 60
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Patch iOS file picker
+      - name: Apply optional iOS file picker patch (asCopy=NO)
         run: |
-          set -euo pipefail
-          test -f patches/ios_files.cpp || { echo 'patches/ios_files.cpp not found'; exit 1; }
-          TARGET=$(find . -path '*/platform/ios_files.cpp' -not -path './patches/*' | head -n 1)
-          if [ -z "$TARGET" ]; then
-            TARGET=$(find . -name 'ios_files.cpp' -not -path './patches/*' | head -n 1)
+          if [ -f patches/ios_files.cpp ]; then
+            echo "Applying patches/ios_files.cpp to engine/gt3r/src/platform/ios_files.cpp"
+            cp patches/ios_files.cpp engine/gt3r/src/platform/ios_files.cpp
+          else
+            echo "No patches/ios_files.cpp found; using upstream engine/gt3r ios_files.cpp"
           fi
-          test -n "$TARGET" || { echo 'Target ios_files.cpp not found'; exit 1; }
-          echo "Patching $TARGET with patches/ios_files.cpp"
-          cp -f patches/ios_files.cpp "$TARGET"
 
-      - name: Configure (unsigned, same as the repo's ios job)
-        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+      - name: Install Ninja (prebuilt universal binary, no Homebrew)
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            curl -fsSL https://github.com/ninja-build/ninja/releases/latest/download/ninja-mac.zip -o /tmp/ninja-mac.zip
+            unzip -qo /tmp/ninja-mac.zip -d /tmp/ninja-bin
+            chmod +x /tmp/ninja-bin/ninja
+            echo "/tmp/ninja-bin" >> "$GITHUB_PATH"
+          fi
+          cmake --version
 
-      - name: Build gt4r.app (Release, unsigned)
-        run: cmake --build build-ios --config Release --target gt4r -- -quiet
+      - name: Configure CMake for iOS (arm64, Ninja)
+        run: |
+          BUILD_TYPE="${{ inputs.build_type || 'Release' }}"
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+            -DGT4R_BUILD_TOOLS=OFF \
+            -DGT4R_BUILD_TESTS=OFF
+
+      - name: Build gt4r.app (unsigned)
+        run: cmake --build build-ios --target gt4r -j $(sysctl -n hw.ncpu)
 
       - name: Package gt4r-unsigned.ipa
         run: |
-          set -euo pipefail
-          APP=$(find build-ios -maxdepth 3 -type d -name gt4r.app -path '*iphoneos*' | head -n 1)
-          test -n "$APP" || { echo 'gt4r.app not found'; find build-ios -maxdepth 3 -name '*.app'; exit 1; }
-          echo "Packaging $APP"
-          rm -rf Payload gt4r-unsigned.ipa
-          mkdir Payload
-          cp -R "$APP" Payload/
-          zip -qry gt4r-unsigned.ipa Payload
+          APP_PATH=$(find build-ios -maxdepth 3 -name "gt4r.app" -type d | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: gt4r.app not found in build-ios"
+            find build-ios -maxdepth 3
+            exit 1
+          fi
+          echo "Packaging: $APP_PATH"
+          rm -rf ipa_stage gt4r-unsigned.ipa
+          mkdir -p ipa_stage/Payload
+          cp -R "$APP_PATH" ipa_stage/Payload/gt4r.app
+          rm -rf ipa_stage/Payload/gt4r.app/_CodeSignature
+          (cd ipa_stage && zip -qry ../gt4r-unsigned.ipa Payload)
           ls -lh gt4r-unsigned.ipa
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload gt4r-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
         with:
           name: gt4r-unsigned-ipa
           path: gt4r-unsigned.ipa
-          if-no-files-found: error
+          retention-days: 14
