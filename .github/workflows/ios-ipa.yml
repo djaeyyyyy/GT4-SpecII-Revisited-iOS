@@ -1,73 +1,48 @@
-name: Build iOS Unsigned IPA (Spec II)
+name: ios-ipa
 
 on:
   workflow_dispatch:
-    inputs:
-      bundle_id:
-        description: 'iOS Bundle Identifier'
-        required: false
-        default: 'org.gt4revisited.gt4r.specii'
-  push:
-    branches:
-      - ReSpecII
-    paths:
-      - '.github/workflows/ios-ipa.yml'
-      - 'packaging/Info-iOS.plist.in'
-      - 'src/**'
-      - 'cmake/**'
-      - 'patches/**'
-      - 'CMakeLists.txt'
 
 jobs:
-  build-ios-ipa:
+  ios-ipa:
     runs-on: macos-15
     steps:
-      - name: Checkout repository and submodules
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Configure CMake (Xcode iOS arm64)
-        run: |
-          cmake -S . -B build-xcode -G Xcode \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
-            -DCMAKE_OSX_ARCHITECTURES=arm64
-
-      - name: Build gt4r.app (unsigned)
-        run: |
-          cmake --build build-xcode --config Release --target gt4r -- \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            -quiet
-
-      - name: Package unsigned IPA
-        env:
-          TARGET_BUNDLE_ID: ${{ inputs.bundle_id || 'org.gt4revisited.gt4r.specii' }}
+      - name: Patch iOS file picker
         run: |
           set -euo pipefail
-          APP_PATH=$(find build-xcode -maxdepth 4 -type d -name "gt4r.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: gt4r.app not found inside build-xcode"
-            exit 1
+          test -f patches/ios_files.cpp || { echo 'patches/ios_files.cpp not found'; exit 1; }
+          TARGET=$(find . -path '*/platform/ios_files.cpp' -not -path './patches/*' | head -n 1)
+          if [ -z "$TARGET" ]; then
+            TARGET=$(find . -name 'ios_files.cpp' -not -path './patches/*' | head -n 1)
           fi
-          echo "Found app bundle: $APP_PATH"
+          test -n "$TARGET" || { echo 'Target ios_files.cpp not found'; exit 1; }
+          echo "Patching $TARGET with patches/ios_files.cpp"
+          cp -f patches/ios_files.cpp "$TARGET"
 
-          rm -rf dist gt4-specii-unsigned.ipa
-          mkdir -p dist/Payload
-          cp -R "$APP_PATH" dist/Payload/gt4r.app
+      - name: Configure (unsigned, same as the repo's ios job)
+        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
 
-          PLIST="dist/Payload/gt4r.app/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $TARGET_BUNDLE_ID" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLName $TARGET_BUNDLE_ID" "$PLIST" || true
+      - name: Build gt4r.app (Release, unsigned)
+        run: cmake --build build-ios --config Release --target gt4r -- -quiet
 
-          (cd dist && zip -qry ../gt4-specii-unsigned.ipa Payload)
-          ls -lh gt4-specii-unsigned.ipa
+      - name: Package gt4r-unsigned.ipa
+        run: |
+          set -euo pipefail
+          APP=$(find build-ios -maxdepth 3 -type d -name gt4r.app -path '*iphoneos*' | head -n 1)
+          test -n "$APP" || { echo 'gt4r.app not found'; find build-ios -maxdepth 3 -name '*.app'; exit 1; }
+          echo "Packaging $APP"
+          rm -rf Payload gt4r-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry gt4r-unsigned.ipa Payload
+          ls -lh gt4r-unsigned.ipa
 
-      - name: Upload unsigned IPA artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: gt4-specii-unsigned-ipa
-          path: gt4-specii-unsigned.ipa
-          retention-days: 14
+          name: gt4r-unsigned-ipa
+          path: gt4r-unsigned.ipa
+          if-no-files-found: error
