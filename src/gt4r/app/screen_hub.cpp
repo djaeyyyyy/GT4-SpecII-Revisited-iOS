@@ -5,6 +5,7 @@
 #include "gt4r/settings/wheel_choice.h"
 #include "gt4r/app/screen_saves.h"
 #include "gt4r/app/page.h"
+#include <SDL3/SDL_render.h>
 
 #include "base/log.h"
 #include "gt4r/formats/course/course_file.h"
@@ -124,16 +125,33 @@ public:
         const DiscInfo& d = app.disc()->info();
         ui.text(24, 34, d.description, colors::kAccent);
         ui.text(24, 46, (d.serial.empty() ? std::string() : d.key + "  v" + d.version) + (d.verified ? "" : d.modified ? "  (a modified copy)" : "  (not a tested release: some things may not work)"), colors::kDim);
-        const float row = items_.size() > 11 ? 20.0f : 22.0f;
+        const bool large = large_ui(app);
+        const float row = large ? (items_.size() > 9 ? 25.0f : 28.0f) : (items_.size() > 11 ? 20.0f : 22.0f);
+        const float base_y = large ? 66.0f : 78.0f;
+        const float card_x = large ? 16.0f : 20.0f;
+        const float card_w = large ? 314.0f : 300.0f;
+        const float ts = large ? 1.25f : 1.0f;
+        SDL_Renderer* ren = app.renderer();
         mouse_.begin();
         for (size_t i = 0; i < items_.size(); ++i) {
-            const float y = 78 + float(i) * row;
+            const float y = base_y + float(i) * row;
             const bool on = int(i) == sel_;
-            ui.fill_round(20, y - 4, 300, row - 3, 4, on ? colors::kHighlight : colors::kPanel);
-            ui.text(30, y + 1, items_[i].label, on ? colors::kText : colors::kDim);
-            ui.text_right(312, y + 1, Ui::elide(items_[i].note, 190), colors::kDim);
+            const float bh = row - 3.0f;
+            ui.fill_round(card_x, y - 4, card_w, bh, 4, on ? colors::kHighlight : colors::kPanel);
+            if (large && ren) {
+                float sx = 1.0f, sy = 1.0f;
+                SDL_GetRenderScale(ren, &sx, &sy);
+                SDL_SetRenderScale(ren, sx * ts, sy * ts);
+                const float ty = (y - 4.0f + std::max(2.0f, (bh - 9.0f * ts) * 0.5f)) / ts;
+                ui.text((card_x + 12.0f) / ts, ty, items_[i].label, on ? colors::kText : colors::kDim);
+                ui.text_right((card_x + card_w - 10.0f) / ts, ty, Ui::elide(items_[i].note, 145.0f), colors::kDim);
+                SDL_SetRenderScale(ren, sx, sy);
+            } else {
+                ui.text(30, y + 1, items_[i].label, on ? colors::kText : colors::kDim);
+                ui.text_right(312, y + 1, Ui::elide(items_[i].note, 190), colors::kDim);
+            }
         }
-        mouse_.rows(0, 0, int(items_.size()), 20, 74, 300, row);
+        mouse_.rows(0, 0, int(items_.size()), card_x, base_y - 4.0f, card_w, row);
         float y = 82;
         if (!items_.empty())
             for (const std::string& line : Ui::wrap(items_[size_t(std::clamp(sel_, 0, int(items_.size()) - 1))].help, 280)) ui.text(340, y, line, colors::kText), y += 12;

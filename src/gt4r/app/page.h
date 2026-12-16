@@ -7,6 +7,7 @@
 #include "gt4r/app/drag_scroll.h"
 
 #include <SDL3/SDL_dialog.h>
+#include <SDL3/SDL_render.h>
 
 #include <functional>
 #include <memory>
@@ -22,6 +23,8 @@ class App;
 // The header of an app page with a "< Back" button at its left, then the title (as GT3 Revisited's pages have it): a click or a
 // tap on the button is the page's Triangle (App::set_back_button). `back`: "< Back", or "< Back to game" when Triangle goes back
 // to the game's page the page was opened from.
+bool large_ui(App& app);
+void set_large_ui(App& app, bool on);
 void page_header(App& app, gt3r::Ui& ui, std::string_view title, std::string_view hint, std::string_view back = "< Back");
 
 // The place of a list's first shown row: kept while it can be, moved only so far that the selected row shows.
@@ -102,7 +105,11 @@ public:
 
 private:
     void move(int d);
+    float row_height() const { return large_ui_ ? kRowLarge : kRow; }
     static constexpr float kRow = 17;
+    static constexpr float kRowLarge = 26;
+    bool large_ui_ = false;
+    SDL_Renderer* renderer_ = nullptr;
     struct Place { // a row as drawn
         gt3r::UiRect r, back, forward, track;
         int row = 0;
