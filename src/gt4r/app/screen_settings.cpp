@@ -163,15 +163,20 @@ public:
         }
         page_header(app, ui, "SETTINGS", "GT4 SpecII Revisited " GT4R_VERSION);
         static constexpr const char* kNames[kPages] = {"Display", "Audio", "Controls", "Views & replays", "Disc & saves", "Mods"};
-        float x = 20;
+        const bool large = large_ui(app);
+        const float tab_y = large ? 28.0f : 25.0f;
+        const float tab_h = large ? 22.0f : 17.0f;
+        float x = large ? 16.0f : 20.0f;
         for (int i = 0; i < kPages; ++i) {
-            tabs_[i] = {x, 25, ui.tab_width(kNames[i]), 17};
-            ui.tab(x, 25, 17, kNames[i], i == page_, on_tabs_ && i == page_);
-            x += tabs_[i].w + 6;
+            const float tw = ui.tab_width(kNames[i]) + (large ? 8.0f : 0.0f);
+            tabs_[i] = {x, tab_y, tw, tab_h};
+            ui.tab(x, tab_y, tab_h, kNames[i], i == page_, on_tabs_ && i == page_);
+            x += tabs_[i].w + (large ? 5.0f : 6.0f);
         }
         if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
             ui.text(30, 150, "No mods are installed.", colors::kDim);
-        rows_.render(ui, {20, 48, 600, 17 * 16 + 1}, !on_tabs_);
+        const UiRect list_area = large ? UiRect{16, 54, 608, 266} : UiRect{20, 48, 600, 17 * 16 + 1};
+        rows_.render(ui, list_area, !on_tabs_);
         if (naming_) ui.text(24, 327, Ui::elide("Type its name, then Enter: " + typed_text_ + "_", 590), colors::kAccent);
         else if (!message_.empty()) ui.text(24, 327, Ui::elide(message_, 590), message_bad_ ? colors::kBad : colors::kGood);
         std::string hint = on_tabs_ ? std::string("{Left/Right}: page") : rows_.hint();
@@ -252,6 +257,7 @@ private:
                                       [set](size_t i) { set([&](auto& n) { n.split_side_by_side = i == 1; }); });
             if (v.split_side_by_side && v.aspect == Aspect::Classic) r.tag = "top and bottom at 4:3";
         }
+        rows_.choice("Menu UI size", {"Normal", "Large"}, large_ui(app) ? 1 : 0, [a](size_t i) { set_large_ui(*a, i == 1); });
         // (for mods drawn for a TV that stretches the console's 4:3 picture to 16:9: their pictures drawn narrow, each drawn wider)
         {
             using settings::Stretch;

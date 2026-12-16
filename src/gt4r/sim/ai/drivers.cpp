@@ -1337,17 +1337,25 @@ void Field::contact(size_t a, size_t b, F gap, F rate) {
         else take = !(k::zero < z.threat_rate) && gap < z.threat_gap;
         if (take) z.threat = int(b), z.threat_gap = gap, z.threat_rate = rate;
     }
-    if (z.follow == int(b) && F::raw(0x40C00000) < gap) z.follow = -1;
+    const bool large_grid = near_.size() > 6;
+    const F follow_release = large_grid ? F(16.0f) : F::raw(0x40C00000);
+    if (z.follow == int(b) && follow_release < gap) z.follow = -1;
     F cand;
     int follow = -1;
-    if (z.follow != int(b) && k::zero < rate && gap < k::five) cand = k::two, follow = int(b);
+    const bool early_follow = large_grid && k::zero < rate && (gap < F(14.0f) || gap / rate < F(2.2f));
+    if (z.follow != int(b) && ((k::zero < rate && gap < k::five) || early_follow)) cand = k::two, follow = int(b);
     else if (k::kmh20 < rate) cand = k::one;
     else if (F::raw(0x3CE38E37) < rate) {
         if (gap / rate < k::five) cand = k::half;
     }
     if (cand == k::zero) {
-        if (gap < k::half) cand = F::raw(0x3D4CCCCC);
-        else if (gap < F::raw(0x40800000)) cand = F::raw(0x3DCCCCCC);
+        if (large_grid) {
+            if (gap < F(3.0f)) cand = F(0.35f);
+            else if (gap < F(8.0f)) cand = F(0.15f);
+        } else {
+            if (gap < k::half) cand = F::raw(0x3D4CCCCC);
+            else if (gap < F::raw(0x40800000)) cand = F::raw(0x3DCCCCCC);
+        }
     }
     if (z.contact < cand) {
         if (follow != -1) z.follow = follow, cand = k::one;
@@ -1437,16 +1445,24 @@ void Field::traffic(Driver& d) {
         }
         lanes = 0;
     }
+    const bool large_grid = near_.size() > 6;
     if (d.status == 1 || d.status == 2 || d.status == 5) lanes = 0;
     else if ((d.status == 3 || d.status == 4) && (d.line == 1 || d.line == 2) && !tables_.japan) lanes = -1; // (not in SCPS-17001 v1.05's 0x462000)
+    if (large_grid && (d.mode == 3 || d.mode == 4)) lanes = 0; // hold line under hard braking in large packs
     F cn = d.cooldown > 0 ? F() : z.contact;
     if (k::zero < d.blend) lanes = 0;
     if (d.control == 1 && !d.overtake && lanes == 1) lanes = -1;
     if (lanes > 0 && k::zero < cn) {
-        // The farthest line on each side: one beside, then the one beside that if there is one.
         int L = lines_.left(d.line), R = lines_.right(d.line);
-        if (const int l2 = lines_.left(L); l2 >= 0) L = l2;
-        if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
+        if (large_grid) {
+            // Single-lane step only, and only when the target side + blind spots are completely clear.
+            if (z.zone[kLeft] || z.zone[kFrontLeft] || z.zone[kRearLeft]) L = -1;
+            if (z.zone[kRight] || z.zone[kFrontRight] || z.zone[kRearRight]) R = -1;
+        } else {
+            // The farthest line on each side: one beside, then the one beside that if there is one.
+            if (const int l2 = lines_.left(L); l2 >= 0) L = l2;
+            if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
+        }
         int pick = -1;
         if (d.next_kind == 1) pick = L >= 0 ? L : (R >= 0 && d.status != 4) ? R : -1;
         else if (d.next_kind == 2) pick = R >= 0 ? R : (L >= 0 && d.status != 3) ? L : -1;
@@ -1460,8 +1476,9 @@ void Field::traffic(Driver& d) {
     }
     d.throttle = d.throttle * (k::one - cn);
     if (lanes == 0) return;
-    const int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
-                       gt3r::s8(z.zone[kLeft]);
+    int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
+                 gt3r::s8(z.zone[kLeft]);
+    if (large_grid) around += gt3r::s8(z.zone[kRearLeft]) + gt3r::s8(z.zone[kRearRight]);
     if (around == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, false);
 }
 
@@ -1568,6 +1585,10 @@ void Field::decide(Driver& d) {
             if (t.grip_hi <= a) lim = F();
             else if (t.grip_lo < a) lim = (t.grip_hi - a) / (t.grip_hi - t.grip_lo);
             else lim = t.offset_limit;
+            if (near_.size() > 6 && (z.gap_left < k::two || z.gap_right < k::two)) {
+                const F min_space = F(1.25f) < t.offset_limit ? F(1.25f) : t.offset_limit;
+                if (lim < min_space) lim = min_space;
+            }
             if (o < -lim) o = -lim;
             else if (lim < o) o = lim;
         }
@@ -1729,13 +1750,15 @@ void Field::decide(Driver& d) {
                 next = d.p.pit_speed + k::kmh2;
                 if (d.v_next < next) next = d.v_next;
             }
-        } else if (z.follow >= 0 && d.cooldown < 120) {
+        } else if (z.follow >= 0 && (near_.size() > 6 || d.cooldown < 120)) {
+            const bool large_grid = near_.size() > 6;
             F vo = session_->record(size_t(z.follow)).speed;
             if (d.status <= 0 || d.status >= 6) vo = vo - k::kmh5;
             else if (d.status < 3) vo = vo - k::kmh20;
             else vo = (vo - k::kmh10) - k::kmh5;
-            if (vo < k::kmh30) vo = k::kmh30;
-            mode = 4;
+            const F min_follow = large_grid ? k::kmh5 : k::kmh30;
+            if (vo < min_follow) vo = min_follow;
+            mode = (large_grid && z.threat_gap < F(6.0f)) ? 3 : 4;
             if (vo < next) next = vo;
         }
         if (d.state == 2) {
@@ -1770,7 +1793,8 @@ void Field::decide(Driver& d) {
         d.throttle = d.throttle * scale;
         int rank = ranks_[d.car];
         session_->rank(d.car, rank);
-        if (5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);
+        const s32 traffic_delay = near_.size() > 6 ? 1500 : (5000 + 100 * rank);
+        if (traffic_delay < s32(clock_ / 3) && !pace_.strip) traffic(d);
     } else {
         if (drive == -1) d.reverse = true, d.throttle = k::one;
         else d.throttle = F();

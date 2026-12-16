@@ -2105,22 +2105,30 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
         GameNatives* np = n.get();
         static_fn(*cls, "PickUpEnemyCars", [d, np](Vm&, const Value&, Args a) {
             if (a.size() < 2) return Value{};
-            CarHandle* player = car_handle(a[0]);
-            if (!d->get(np->config) || !player) return Value::array({});
+            if (!d->get(np->config)) return Value::array({});
             opponents::PickInput in;
-            in.player_label = player->label;
-            const ByteSpan row = d->car_row(player->label);
+            if (CarHandle* player = car_handle(a[0])) {
+                in.player_label = player->label;
+                sim::Equipment eq;
+                std::memcpy(eq.bytes.data(), player->record().active(), sim::Equipment::kSize);
+                const sim::Showroom* sr = d->showroom();
+                const std::optional<sim::ShowroomFigures> own = sr ? sr->figures(eq) : std::nullopt;
+                in.player_score = own ? own->evaluation : opponents::F::raw(0);
+            } else if (!a[0].is_nil()) {
+                in.player_label = a[0].to_string();
+                const std::optional<sim::ShowroomFigures> own = d->stock_showroom(in.player_label);
+                in.player_score = own ? own->evaluation : opponents::F::raw(0);
+            }
+            if (in.player_label.empty()) return Value::array({});
+            const ByteSpan row = d->car_row(in.player_label);
             in.player_category = row.size() > 0x11 ? row[0x11] : 0;
-            sim::Equipment eq;
-            std::memcpy(eq.bytes.data(), player->record().active(), sim::Equipment::kSize);
-            const sim::Showroom* sr = d->showroom();
-            const std::optional<sim::ShowroomFigures> own = sr ? sr->figures(eq) : std::nullopt;
-            in.player_score = own ? own->evaluation : opponents::F::raw(0);
             if (const std::vector<Value>* items = a[1].items())
                 for (const Value& v : *items) in.list.push_back(v.to_string());
             in.offset = opponents::F(arg_number(a, 2, 0.0f));
             in.range = a.size() > 3 ? opponents::F(arg_number(a, 3)) : opponents::F::raw(0x3B03126E); // 0.002
             in.count = a.size() > 4 ? arg_int(a, 4) : 5;
+            RaceRequest& rq = np->state().race;
+            if (rq.max_entry > 6) in.count = std::clamp(rq.max_entry - 1, in.count, 31);
             in.dirt = a.size() > 5 && arg_int(a, 5) != 0;
             in.category = [d](const std::string& label, int& c) {
                 const ByteSpan r = d->car_row(label);
@@ -2148,8 +2156,19 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
                 const ByteSpan r = d->car_row(label);
                 return int(d->spec(label).paints.size()) - (r.size() > 0x12 && (r[0x12] & 2) ? 1 : 0);
             };
+            const std::vector<opponents::Pick> picked = opponents::pick(in, np->random);
+            if (rq.max_entry > 6 && !picked.empty()) {
+                rq.entries.assign(picked.size() + 1, std::string());
+                rq.entry_paints.assign(picked.size() + 1, 0);
+                rq.entries[0] = rq.car;
+                rq.entry_paints[0] = rq.paint;
+                for (size_t i = 0; i < picked.size(); ++i) {
+                    rq.entries[i + 1] = picked[i].car;
+                    rq.entry_paints[i + 1] = picked[i].paint;
+                }
+            }
             std::vector<Value> out;
-            for (const opponents::Pick& p : opponents::pick(in, np->random)) out.push_back(Value::array({text(p.car), number(p.paint)}));
+            for (const opponents::Pick& p : picked) out.push_back(Value::array({text(p.car), number(p.paint)}));
             return Value::array(std::move(out));
         });
     }

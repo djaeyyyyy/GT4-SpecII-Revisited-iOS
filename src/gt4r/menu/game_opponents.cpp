@@ -5,6 +5,7 @@
 #include "gt4r/menu/game_internal.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace gt4r::menu::opponents {
 
@@ -144,7 +145,7 @@ void dirt_places(std::vector<int>& places, const std::vector<Candidate>& list, i
 }
 
 std::vector<Pick> pick(const PickInput& in, ProgramRandom& random) {
-    const int count = in.count < 6 ? in.count : 5;
+    const int count = std::clamp(in.count, 0, 31);
     const int player = match_category(in.player_category);
     // The list's cars of an allowed category (a car the database lacks keeps the category last read).
     std::vector<Candidate> list;
@@ -161,10 +162,26 @@ std::vector<Pick> pick(const PickInput& in, ProgramRandom& random) {
     int lo = search(list, 0, n, target + in.range);
     int hi = search(list, 0, n, target - in.range);
     // The window widened to count + 1 cars: toward lower evaluations first, then higher.
-    const int need = count + 1;
-    int k = hi - lo;
-    while (k < need && hi < n - 1) ++k, ++hi;
-    while (k < need && lo > 0) ++k, --lo;
+    if (count <= 5) {
+        const int need = count + 1;
+        int k = hi - lo;
+        while (k < need && hi < n - 1) ++k, ++hi;
+        while (k < need && lo > 0) ++k, --lo;
+    } else {
+        // Expanded grid (>5 opponents): widen up to count + 1 while staying within target +/- max_spread
+        // so all opponents remain in the same competitive rank/level before falling back to 2-per-model.
+        const float max_spread = std::max(in.range.host(), 0.03f);
+        const float min_score = target.host() - max_spread;
+        const float max_score = target.host() + max_spread;
+        const int need = count + 1;
+        int k = hi - lo;
+        while (k < need && hi < n && list[size_t(hi)].score.host() >= min_score) ++k, ++hi;
+        while (k < need && lo > 0 && list[size_t(lo - 1)].score.host() <= max_score) ++k, --lo;
+        if (hi - lo < 2 && n >= 2) {
+            if (hi < n) ++hi;
+            if (hi - lo < 2 && lo > 0) --lo;
+        }
+    }
     int exclude = -1;
     for (int i = lo; i < hi; ++i)
         if (list[size_t(i)].label == in.player_label) {
@@ -180,17 +197,51 @@ std::vector<Pick> pick(const PickInput& in, ProgramRandom& random) {
         const int colors = p >= 0 && p < n && in.paints ? in.paints(list[size_t(p)].label) : 0;
         paints[i] = to_int(draw_times(random, int_to_f(colors)));
     }
-    // The places in falling order (an insertion sort of the places alone: the paints stay in their turns).
+    // The places in falling order (vanilla <=5 keeps the PS2 quirk where paints stay in their draw turns;
+    // expanded grids >5 sort places and paints together so every car keeps its own valid paint index).
     for (size_t i = 1; i < places.size(); ++i) {
         const int v = places[i];
+        const int pv = paints[i];
         size_t j = i;
-        while (j > 0 && places[j - 1] < v) places[j] = places[j - 1], --j;
+        while (j > 0 && places[j - 1] < v) {
+            places[j] = places[j - 1];
+            if (count > 5) paints[j] = paints[j - 1];
+            --j;
+        }
         places[j] = v;
+        if (count > 5) paints[j] = pv;
     }
     std::vector<Pick> out;
+    if (count <= 5) {
+        for (size_t i = 0; i < places.size(); ++i) {
+            if (places[i] < 0) continue;
+            out.push_back({list[size_t(places[i])].label, paints[i]});
+        }
+        return out;
+    }
+    // Expanded grid (>5 opponents):
+    // 1. Prioritize unique car models first (deduplicating any dirt_places collisions).
+    std::unordered_map<std::string, int> model_counts;
     for (size_t i = 0; i < places.size(); ++i) {
         if (places[i] < 0) continue;
-        out.push_back({list[size_t(places[i])].label, paints[i]});
+        const std::string& car = list[size_t(places[i])].label;
+        if (model_counts[car] > 0) continue;
+        model_counts[car] = 1;
+        out.push_back({car, paints[i]});
+    }
+    // 2. If unique pool in this class/window is smaller than count, allow at most 2 units per model
+    //    (like real-world 2-car factory teams), preferring a second paint when available.
+    //    Never exceed 2 units per model; caller may cap grid size to out.size().
+    if (!out.empty() && int(out.size()) < count) {
+        const size_t base = out.size();
+        for (size_t i = 0; i < base && int(out.size()) < count; ++i) {
+            const Pick src = out[i];
+            if (model_counts[src.car] >= 2) continue;
+            const int colors = in.paints ? in.paints(src.car) : 0;
+            const int paint = colors > 1 ? (src.paint + 1) % colors : src.paint;
+            model_counts[src.car]++;
+            out.push_back({src.car, paint});
+        }
     }
     return out;
 }
