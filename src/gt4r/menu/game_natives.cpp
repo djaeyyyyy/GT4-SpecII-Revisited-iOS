@@ -79,7 +79,7 @@ script::Value format_with(Vm& vm, const Value& format, std::vector<Value> args) 
 
 std::shared_ptr<script::Module> make_class(script::Module& into, const std::string& name) {
     auto m = std::make_shared<script::Module>();
-    m->name = name, m->is_class = true, m->stubbed = true;
+    m->name = name, m->is_class = true;
     into.define(name, Value::of(Kind::Module, m));
     return m;
 }
@@ -158,24 +158,12 @@ float ProgramRandom::next01() {
 
 // ---- Database
 
-// The car database's name tables for a menus' language (CAR_NAME_<language>; Europe's disc has british, french, german,
-// italian and spanish; Portuguese has none and takes the British English ones ❓).
-static std::string database_language(const std::string& code) {
-    if (code == "JP") return "japanese";
-    if (code == "GB" || code == "PT") return "british";
-    if (code == "FR") return "french";
-    if (code == "DE") return "german";
-    if (code == "IT") return "italian";
-    if (code == "ES") return "spanish";
-    if (code == "KR") return "korean";
-    if (code == "CN") return "chinese";
-    if (code == "TW") return "big5";
-    return "american";
-}
+// The car database's name tables for a menus' language (db::names_language).
+static std::string database_language(const std::string& code) { return db::names_language(code); }
 
 db::SpecDb* Database::get(const RuntimeConfig& config) {
     const std::string want = database_language(rt ? rt->language() : config.language);
-    if (tried && (!db || want == asked_language)) return db.get();
+    if (tried && (!db || want == language)) return db.get();
     if (tried) { // (the language changed: the names again, and the showroom over the new database)
         by_label.clear();
         showroom_.reset();
@@ -187,7 +175,7 @@ db::SpecDb* Database::get(const RuntimeConfig& config) {
         try {
             const std::shared_ptr<const gt3r::CoreImage> image = config.image();
             names = ProgramTables::of(image);
-            program = sim::Program::from_core(image, false, config.specii);
+            program = sim::Program::from_core(image);
         } catch (const std::exception& e) {
             rt->note(std::string("the program's tables were not read: ") + e.what());
         }
@@ -198,10 +186,10 @@ db::SpecDb* Database::get(const RuntimeConfig& config) {
         const FolderLister list = config.list;
         // The names in the menus' language: Prologue (Japan) shows its cars' Japanese names
         // (CAR_NAME_japanese: "フェアレディ 240ZG '71"), the US disc the American ones.
-        language = asked_language = want;
+        language = want;
         db = std::make_unique<db::SpecDb>(rt->reader(), [list](const std::string& dir) { return list(!dir.empty() && dir.back() == '/' ? dir : dir + "/"); }, language);
-        language = db->language(); // (the American names where the disc has none in this language)
         db->set_names(names.makers, names.tuners, names.countries); // (a mod car's maker by its name; the mods' makers numbered after them)
+        db->set_dealer_lists(dealer_lists_file(rt->region()));
         use_mod_makers(*this);
         cars = db->cars();
         for (size_t i = 0; i < cars.size(); ++i) by_label[cars[i].label] = i;
@@ -415,21 +403,6 @@ struct OptionObject : Object {
 Value GameNatives::make_option() {
     if (!option) option = build_option(state(), nullptr);
     return object_value(option);
-}
-
-Value GameNatives::make_option3() {
-    if (!option3) {
-        // Spec II edits a working copy on its settings page and copies accepted values to
-        // MGame.option. Keep canceling the popup from changing the live settings.
-        option3_state = std::make_shared<GameState>();
-        option3_state->options = state().options;
-        option3 = build_option(*option3_state, option3_state);
-    }
-    return object_value(option3);
-}
-
-void GameNatives::refresh_option3() {
-    if (option3_state) option3_state->options = state().options;
 }
 
 Value GameNatives::copy_option() {
@@ -939,15 +912,8 @@ g.method("menuRef", [s](Vm&, const Value&, Args a) {
     // Credits: kept as a number, given to the scripts as the money text ("10,000"; "--" for
     // none, 0x42E6B8; Japan's: 100 times, "1,000,000"). No cap: the scripts keep their own.
     g.property("money", [s, r] { return text(money_text(s->money, money_factor(*r))); }, [s](const Value& v) { s->money = v.kind == Kind::Int ? s64(v.i) : s64(v.as_float()); });
-    g.method("incMoney", [s, r](Vm&, const Value&, Args a) {
-        const s64 delta = a.empty() ? 0 : a[0].kind == Kind::Int ? s64(a[0].i) : s64(a[0].as_float());
-        const auto pending = std::find(s->race_session.paid_prizes_pending.begin(), s->race_session.paid_prizes_pending.end(), delta);
-        if (pending != s->race_session.paid_prizes_pending.end()) {
-            s->race_session.paid_prizes_pending.erase(pending);
-        }
-        const s64 before = s->money;
-        s->money += delta;
-        r->note("MGame.incMoney(" + std::to_string(delta) + "): " + std::to_string(before) + " -> " + std::to_string(s->money));
+    g.method("incMoney", [s](Vm&, const Value&, Args a) {
+        s->money += a.empty() ? 0 : a[0].kind == Kind::Int ? s64(a[0].i) : s64(a[0].as_float());
         return Value{};
     });
     g.method("setMoneyZero", [s](Vm&, const Value&, Args) {
@@ -1103,22 +1069,6 @@ g.method("menuRef", [s](Vm&, const Value&, Args a) {
                              number(o.view == "BONNET" ? 1 : o.view == "OVERLOOK" ? 2 : 0), number(o.display.map ? 1 : 0)});
     });
     g.property("option", [this] { return make_option(); });
-    // Spec II's GT Mode project addresses its added preferences through option3, then copies
-    // those values into option when the settings page is accepted. It is the same persistent
-    // option block, not a separate script-only object.
-    g.property("option3", [this] { return make_option3(); });
-    // Spec II's own (its plugin's): the gearbox whine's volume, 0 off, 1 quiet, 2 normal, 3 loud. Kept where its scripts
-    // keep it, "tm=" of option.entrance_addr, which the race's sound reads (audio::race_sound_options).
-    g.method("setTransmissionVolume", [s](Vm&, const Value&, Args a) {
-        if (a.empty()) return Value{};
-        const std::string volume = std::to_string(std::clamp(script::value_int(a[0]), 0, 3));
-        std::string all = s->option_text("entrance_addr");
-        const size_t at = all.rfind("tm=", 0) == 0 ? 0 : all.find(";tm=") == std::string::npos ? std::string::npos : all.find(";tm=") + 1;
-        if (at == std::string::npos) all += (all.empty() ? "tm=" : ";tm=") + volume;
-        else all.replace(at + 3, std::min(all.find(';', at), all.size()) - at - 3, volume);
-        s->options["entrance_addr"] = all;
-        return Value{};
-    });
     g.method("getOption", [this](Vm&, const Value&, Args) { return copy_option(); });
     g.method("setOption", [this](Vm&, const Value&, Args a) {
         if (!a.empty()) commit_option(a[0]);
@@ -2105,22 +2055,30 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
         GameNatives* np = n.get();
         static_fn(*cls, "PickUpEnemyCars", [d, np](Vm&, const Value&, Args a) {
             if (a.size() < 2) return Value{};
-            CarHandle* player = car_handle(a[0]);
-            if (!d->get(np->config) || !player) return Value::array({});
+            if (!d->get(np->config)) return Value::array({});
             opponents::PickInput in;
-            in.player_label = player->label;
-            const ByteSpan row = d->car_row(player->label);
+            if (CarHandle* player = car_handle(a[0])) {
+                in.player_label = player->label;
+                sim::Equipment eq;
+                std::memcpy(eq.bytes.data(), player->record().active(), sim::Equipment::kSize);
+                const sim::Showroom* sr = d->showroom();
+                const std::optional<sim::ShowroomFigures> own = sr ? sr->figures(eq) : std::nullopt;
+                in.player_score = own ? own->evaluation : opponents::F::raw(0);
+            } else if (!a[0].is_nil()) {
+                in.player_label = a[0].to_string();
+                const std::optional<sim::ShowroomFigures> own = d->stock_showroom(in.player_label);
+                in.player_score = own ? own->evaluation : opponents::F::raw(0);
+            }
+            if (in.player_label.empty()) return Value::array({});
+            const ByteSpan row = d->car_row(in.player_label);
             in.player_category = row.size() > 0x11 ? row[0x11] : 0;
-            sim::Equipment eq;
-            std::memcpy(eq.bytes.data(), player->record().active(), sim::Equipment::kSize);
-            const sim::Showroom* sr = d->showroom();
-            const std::optional<sim::ShowroomFigures> own = sr ? sr->figures(eq) : std::nullopt;
-            in.player_score = own ? own->evaluation : opponents::F::raw(0);
             if (const std::vector<Value>* items = a[1].items())
                 for (const Value& v : *items) in.list.push_back(v.to_string());
             in.offset = opponents::F(arg_number(a, 2, 0.0f));
             in.range = a.size() > 3 ? opponents::F(arg_number(a, 3)) : opponents::F::raw(0x3B03126E); // 0.002
             in.count = a.size() > 4 ? arg_int(a, 4) : 5;
+            RaceRequest& rq = np->state().race;
+            if (rq.max_entry > 6) in.count = std::clamp(rq.max_entry - 1, in.count, 31);
             in.dirt = a.size() > 5 && arg_int(a, 5) != 0;
             in.category = [d](const std::string& label, int& c) {
                 const ByteSpan r = d->car_row(label);
@@ -2148,8 +2106,19 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
                 const ByteSpan r = d->car_row(label);
                 return int(d->spec(label).paints.size()) - (r.size() > 0x12 && (r[0x12] & 2) ? 1 : 0);
             };
+            const std::vector<opponents::Pick> picked = opponents::pick(in, np->random);
+            if (rq.max_entry > 6 && !picked.empty()) {
+                rq.entries.assign(picked.size() + 1, std::string());
+                rq.entry_paints.assign(picked.size() + 1, 0);
+                rq.entries[0] = rq.car;
+                rq.entry_paints[0] = rq.paint;
+                for (size_t i = 0; i < picked.size(); ++i) {
+                    rq.entries[i + 1] = picked[i].car;
+                    rq.entry_paints[i + 1] = picked[i].paint;
+                }
+            }
             std::vector<Value> out;
-            for (const opponents::Pick& p : opponents::pick(in, np->random)) out.push_back(Value::array({text(p.car), number(p.paint)}));
+            for (const opponents::Pick& p : picked) out.push_back(Value::array({text(p.car), number(p.paint)}));
             return Value::array(std::move(out));
         });
     }
