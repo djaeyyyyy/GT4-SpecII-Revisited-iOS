@@ -20,8 +20,8 @@
 // A custom race: `page=custom` (or `race=<saved name>`) with `course=<label>`, `car`, `paint`, `mt`, `laps=<n>`, `place=<n>` (1
 // pole), `grid=<car>:<paint>/...` (the opponents), `fill=<level>` (drawn as Arcade draws them), `save=<name>`, `start`.
 //
-// The custom race (the list's first item): any course, the laps, the player's car, color and place, up to 31 CPU opponents,
-// each any car and color (32 cars total). It runs as Arcade's single race on its row sample_entry_6 (its
+// The custom race (the list's first item): any course, the laps, the player's car, color and place, up to the course's field
+// (MCourseData.GetMaxCarNum) of opponents, each any car and color. It runs as Arcade's single race on its row sample_entry_6 (its
 // start, tires and drivers; the game sets no skill per driver and no race has a catch-up), the entry table as doGame leaves it.
 // "Fill the grid like Arcade" draws the opponents with Arcade's own set_enemy_cars at a level of -10 .. 10. Saved under a name
 // in [quickrace_race<n>]; the last in [quickrace_custom].
@@ -38,7 +38,6 @@
 #include "gt4r/menu/race_natives.h"
 #include "gt4r/menu/runtime.h"
 #include "gt4r/menu/save_editor.h"
-#include "net/protocol.h"
 #include "gt4r/race/drive_camera.h"
 #include "gt4r/save/host_files.h"
 #include "gt4r/script/vm.h"
@@ -88,7 +87,6 @@ menu::RuntimeConfig menus_config(App& app) {
     if (Disc* disc = app.disc()) {
         config.program_image = [disc] { return disc->program_image(); };
         config.region = disc->info().region, config.product = disc->info().product;
-        config.specii = disc->info().specii;
     }
     const bool prologue = app.db() && app.db()->prologue();
     if (const std::vector<std::string> languages = menu::project_languages(config.list, prologue ? "prologue" : "boot"); !languages.empty()) {
@@ -134,7 +132,7 @@ struct CustomRace {
         if (const std::string v = get("place"); !v.empty()) place = std::atoi(v.c_str());
         car = parse(get("car"));
         opponents.clear();
-        const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, gt3r::net::kMaxRaceCars - 1);
+        const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, 63);
         for (int k = 1; k <= n; ++k) opponents.push_back(parse(cfg.get(section, "opponent" + std::to_string(k)).value_or("")));
     }
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
@@ -245,7 +243,7 @@ public:
         if (p.kind == Page::Custom) {
             line("Custom race", colors::kText);
             line(course_name(custom_.course), colors::kDim);
-            const int field = gt3r::net::kMaxRaceCars;
+            const int field = field_size(custom_.course);
             line(field <= 1 ? std::string("This course races one car.") : "Up to " + std::to_string(field) + " cars on this course.", colors::kDim);
             y += 8;
             line("The opponents drive as Arcade's single race has them: the game sets no skill per driver (Arcade's difficulty chooses which cars race). Fill the grid like Arcade draws them at a level, or choose each car.", colors::kDim);
@@ -502,7 +500,7 @@ private:
         if (custom_.course.empty() && !course_list_.empty()) custom_.course = course_list_.front();
         if (!cars_->find(custom_.car.label)) custom_.car = car_;
         fit_field();
-        if (custom_.opponents.empty() && field_size(custom_.course) > 1) fill_like_arcade(field_size(custom_.course) - 1);
+        if (custom_.opponents.empty() && field_size(custom_.course) > 1) fill_like_arcade(std::min(5, field_size(custom_.course) - 1));
         pages_.push_back({Page::Custom});
         keep_custom();
     }
@@ -511,13 +509,22 @@ private:
             if (e.kind == Kind::Arcade && e.course == label) return e.course_name;
         return label;
     }
-    // The custom race's field size (up to 32), the player's included.
+    // The course's most cars (MCourseData.GetMaxCarNum: COURSE +0x11), the player's included.
     int field_size(const std::string& course) {
         if (course.empty()) return 1;
         if (const auto it = fields_.find(course); it != fields_.end()) return it->second;
-        // Custom Quick Race owns its grid and can place all 32 cars even when the original Arcade menu reports
-        // a smaller preset field for this course.
-        return fields_[course] = gt3r::net::kMaxRaceCars;
+        int n = 1;
+        try {
+            if (!probe_) probe_ = new_menus(app_);
+            script::Vm& vm = probe_->vm();
+            n = std::max(1, int(call(vm, "main::menu::MCourseData::GetMaxCarNum", {Value::string(course)}).as_float()));
+        } catch (const std::exception& e) {
+            LOG_WARN("Quick race: the course's field: %s", e.what());
+        }
+        // Allow up to 32 cars on standard multi-car circuits (native GetMaxCarNum >= 6),
+        // while respecting 1-car solo and 2-car rally course limits.
+        if (n >= 6) n = 32;
+        return fields_[course] = n;
     }
     void fit_field() {
         const int most = field_size(custom_.course) - 1;
@@ -526,7 +533,7 @@ private:
     }
     // `count` opponents as Arcade draws them for the player's car on the course at Arcade's level (GameRoot.set_enemy_cars in
     // Arcade's own script: MCarData.PickUpEnemyCars around the car's evaluation); places past what it drew keep their cars.
-    void fill_like_arcade(int count) {
+    void fill_like_arcade(int count, bool cap_to_available = false) {
         try {
             if (!probe_) probe_ = new_menus(app_);
             menu::Runtime& rt = *probe_;
@@ -544,15 +551,58 @@ private:
             q.difficulty = "NORMAL", q.overwrite_enemy_num = 0, q.max_entry = count + 1, q.entries.clear(), q.entry_paints.clear();
             call(vm, "ArcadeProject::GameRoot::set_enemy_cars", {Value::string(custom_.course)});
             std::vector<PickedCar> drawn;
-            for (int i = 1; i <= q.overwrite_enemy_num && i < int(q.entries.size()); ++i)
-                if (!q.entries[size_t(i)].empty()) drawn.push_back({q.entries[size_t(i)], i < int(q.entry_paints.size()) ? q.entry_paints[size_t(i)] : 0});
+            for (size_t i = 1; i < q.entries.size() && int(drawn.size()) < count; ++i)
+                if (!q.entries[i].empty()) drawn.push_back({q.entries[i], i < q.entry_paints.size() ? q.entry_paints[i] : 0});
+            // If set_enemy_cars took a car's hardcoded 5-car ARCADEINFO preset instead of PickUpEnemyCars,
+            // fall back directly to MCarData::PickUpEnemyCars so expanded grids (>5) still fill across the full rank pool.
+            if (count > 5 && int(drawn.size()) <= 5) {
+                const Value ctype = call(vm, "main::menu::MCourseData::GetType", {Value::string(custom_.course)});
+                const std::string ct = ctype.is_nil() ? std::string() : ctype.to_string();
+                const bool is_dirt = (ct == "dirt" || ct == "snow");
+                Value car_list = vm.lookup(is_dirt ? "ArcadeProject::EnemyData::dirt_enemy_carlist" : "ArcadeProject::EnemyData::enemy_carlist");
+                if (!car_list.items() || car_list.items()->empty()) {
+                    std::vector<Value> all_cars;
+                    all_cars.reserve(cars_->cars().size());
+                    for (const auto& c : cars_->cars()) all_cars.push_back(Value::string(c.label));
+                    car_list = Value::array(std::move(all_cars));
+                }
+                const float offset = (float(std::clamp(fill_level_, -10, 10)) - 2.5f) * 0.01f;
+                const Value res = call(vm, "main::menu::MCarData::PickUpEnemyCars", {
+                    Value::string(custom_.car.label), car_list, Value::number(offset), Value::number(0.005f), Value::integer(count), Value::integer(is_dirt ? 1 : 0)
+                });
+                if (const std::vector<Value>* rows = res.items(); rows && rows->size() > drawn.size()) {
+                    drawn.clear();
+                    for (const Value& row : *rows) {
+                        if (const std::vector<Value>* pair = row.items(); pair && !pair->empty() && !(*pair)[0].is_nil()) {
+                            const std::string lbl = (*pair)[0].to_string();
+                            const int pt = pair->size() > 1 ? int((*pair)[1].as_float()) : 0;
+                            if (!lbl.empty()) drawn.push_back({lbl, pt});
+                        }
+                    }
+                }
+            }
             if (drawn.empty()) {
                 error_ = "Arcade draws no opponents for this car: choose them one by one.";
                 return;
             }
-            std::vector<PickedCar> out = drawn;
-            for (size_t k = out.size(); k < size_t(count) && k < custom_.opponents.size(); ++k) out.push_back(custom_.opponents[k]);
-            while (int(out.size()) < count) out.push_back(drawn[out.size() % drawn.size()]);
+            if (cap_to_available) {
+                // "Fill the grid like Arcade": replace every slot with freshly drawn opponents
+                // (unique first, max 2 per model), and shrink grid size if fewer cars are available.
+                custom_.opponents = drawn;
+                fit_field();
+                return;
+            }
+            // Growing opponent count via the "Opponents" selector: keep existing picks and fill new slots.
+            std::vector<PickedCar> out = custom_.opponents;
+            size_t d_idx = 0;
+            while (int(out.size()) < count && d_idx < drawn.size()) out.push_back(drawn[d_idx++]);
+            while (int(out.size()) < count) {
+                const size_t idx = out.size();
+                PickedCar dup = drawn[idx % drawn.size()];
+                const int pcount = int(cars_->paints(dup.label).size());
+                if (pcount > 1) dup.paint = (dup.paint + int(idx / drawn.size())) % pcount;
+                out.push_back(dup);
+            }
             custom_.opponents = out;
         } catch (const std::exception& e) {
             error_ = std::string("Arcade's draw failed: ") + e.what();
@@ -592,13 +642,18 @@ private:
             });
             std::vector<std::string> places;
             const int cars = int(custom_.opponents.size()) + 1;
-            for (int k = 1; k <= cars; ++k) places.push_back(k == 1 ? std::string("1st (pole)") : k == 2 ? "2nd" : k == 3 ? "3rd" : std::to_string(k) + "th");
+            for (int k = 1; k <= cars; ++k) {
+                if (k == 1) { places.push_back("1st (pole)"); continue; }
+                const int mod100 = k % 100, mod10 = k % 10;
+                const char* suf = (mod100 >= 11 && mod100 <= 13) ? "th" : mod10 == 1 ? "st" : mod10 == 2 ? "nd" : mod10 == 3 ? "rd" : "th";
+                places.push_back(std::to_string(k) + suf);
+            }
             const int mine = custom_.place < 0 ? cars - 1 : std::min(custom_.place, cars - 1);
             r.choice("Your place", places, size_t(mine), [this, cars](size_t i) { custom_.place = int(i) == cars - 1 ? -1 : int(i), keep_custom(); });
             std::vector<std::string> levels;
             for (int v = -10; v <= 10; ++v) levels.push_back(v > 0 ? "+" + std::to_string(v) : std::to_string(v));
             PageRow& fill = r.choice("Fill the grid like Arcade", levels, size_t(std::clamp(fill_level_, -10, 10) + 10), [this](size_t i) { fill_level_ = int(i) - 10, keep(); });
-            fill.press = [this] { go_ = [this] { fill_like_arcade(int(custom_.opponents.size())), keep_custom(); }; };
+            fill.press = [this] { go_ = [this] { fill_like_arcade(int(custom_.opponents.size()), true), keep_custom(); }; };
             fill.press_hint = "draw the opponents at this level";
             for (size_t k = 0; k < custom_.opponents.size(); ++k) {
                 const PickedCar& o = custom_.opponents[k];
@@ -929,7 +984,7 @@ private:
             if (laps > 0) custom_.laps = laps;
             if (cars_->find(car_.label) && SDL_getenv("GT4R_QUICKRACE") && std::string(SDL_getenv("GT4R_QUICKRACE")).find("car=") != std::string::npos) custom_.car = car_;
             open_custom();
-            if (fill) fill_like_arcade(int(custom_.opponents.size()));
+            if (fill) fill_like_arcade(int(custom_.opponents.size()), true);
             if (!save_name.empty()) save_as(save_name);
             if (script_start_) script_start_ = false, script_custom_start_ = true;
             return;
