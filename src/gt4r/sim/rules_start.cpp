@@ -13,6 +13,7 @@
 #include "sim/exact/build_math.h"
 #include "sim/exact/tick.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace gt4r::sim::rules {
@@ -64,7 +65,13 @@ StartTables start_tables(const Program& program) {
     return t;
 }
 
-int rolling_start_distance(int offset, int spacing, int count, int place) { return offset + (count - place - 1) * spacing; }
+int rolling_start_distance(int offset, int spacing, int count, int place) {
+    if (count <= 6 || spacing <= 0) return offset + (count - place - 1) * spacing;
+    // Expanded grid (> 6 cars): keep P1 anchored at vanilla lead distance and compress spacing safely.
+    const int lead = offset + 5 * spacing;
+    const int eff_spacing = std::clamp((spacing * 6) / count, 8, spacing);
+    return lead - place * eff_spacing;
+}
 
 void moving_start(ex::Car& c, DriveExtra& x, F v, bool computer) {
     const DrivelineBlock& d = x.d;
