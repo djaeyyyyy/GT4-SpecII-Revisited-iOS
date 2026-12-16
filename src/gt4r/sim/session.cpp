@@ -266,35 +266,44 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
             float last_v = 0.0f;
             if (road_->length > 0.0f && ground_->distance_along(tail.pos, last_v)) {
                 const int extra = want - int(native_count);
-                float row_step = 8.0f;
+                Vec3 anchor_dir = {std::sin(tail.heading), 0.0f, std::cos(tail.heading)};
+                const Vec3 anchor_right = {anchor_dir.z, 0.0f, -anchor_dir.x};
+                float raw_row_step = 16.0f;
+                float row_step = 16.0f;
                 if (native_count >= 3) {
                     const Vec3& a = places[native_count - 3].pos;
                     const Vec3& b = tail.pos;
                     const float dx = a.x - b.x, dz = a.z - b.z;
                     const float d = std::sqrt(dx * dx + dz * dz);
-                    if (d >= 5.0f && d <= 20.0f) row_step = std::clamp(d, 7.0f, 12.0f);
+                    // Preserve exact native painted-box spacing (e.g. ~16 m on Suzuka) up to 22 m;
+                    // cap wider straights (e.g. ~32 m on Tokyo R246) so 32 cars still fit cleanly.
+                    if (d >= 5.0f && d <= 60.0f) {
+                        raw_row_step = d;
+                        row_step = std::clamp(d, 10.0f, 22.0f);
+                    }
                 } else if (native_count >= 2) {
                     const Vec3& a = places[native_count - 2].pos;
                     const Vec3& b = tail.pos;
                     const float dx = a.x - b.x, dz = a.z - b.z;
                     const float d = std::sqrt(dx * dx + dz * dz);
-                    if (d >= 4.0f && d <= 20.0f) row_step = std::clamp(d * 1.5f, 7.0f, 11.0f);
+                    if (d >= 4.0f && d <= 40.0f) {
+                        raw_row_step = d * 2.0f;
+                        row_step = std::clamp(raw_row_step, 10.0f, 22.0f);
+                    }
                 }
                 const auto wrap_v = [&](float v) {
                     v = std::fmod(v, road_->length);
                     if (v < 0.0f) v += road_->length;
                     return v;
                 };
-                Vec3 anchor_pos = tail.pos;
-                Vec3 anchor_dir = {std::sin(tail.heading), 0.0f, std::cos(tail.heading)};
-                const Vec3 anchor_right = {anchor_dir.z, 0.0f, -anchor_dir.x};
+                Vec3 native_mid = tail.pos;
                 bool native_zigzag = false;
                 float even_side = -1.0f;
                 float native_half_lat = 2.0f;
                 float stagger = row_step * 0.5f;
                 if (native_count >= 2) {
                     const Vec3& prev = places[native_count - 2].pos;
-                    anchor_pos = {(prev.x + tail.pos.x) * 0.5f, tail.pos.y, (prev.z + tail.pos.z) * 0.5f};
+                    native_mid = {(prev.x + tail.pos.x) * 0.5f, tail.pos.y, (prev.z + tail.pos.z) * 0.5f};
                     const float dvx = prev.x - tail.pos.x;
                     const float dvz = prev.z - tail.pos.z;
                     const float lat_sep = dvx * anchor_right.x + dvz * anchor_right.z;
@@ -304,18 +313,27 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
                         // prev is index (native_count - 2) (e.g. P5, even index); tail is P6 (odd index).
                         // P7 (extra == 0, even index) matches prev's side; P8 (extra == 1, odd index) matches tail's side.
                         even_side = (lat_sep >= 0.0f) ? 1.0f : -1.0f;
-                        native_half_lat = std::clamp(std::fabs(lat_sep) * 0.5f, 1.6f, 2.8f);
-                        if (long_sep >= 1.5f && long_sep <= row_step * 0.85f) stagger = long_sep;
+                        native_half_lat = std::clamp(std::fabs(lat_sep) * 0.5f, 1.5f, 3.8f);
+                        const float scaled_sep = raw_row_step > 1e-3f ? long_sep * (row_step / raw_row_step) : long_sep;
+                        if (scaled_sep >= 2.0f && scaled_sep <= row_step * 0.85f) stagger = scaled_sep;
                     }
                 }
                 float road_width = 0.0f;
                 Vec3 init_road;
-                const bool have_road = ground_->road_middle(last_v, start.material, anchor_pos, init_road, &road_width);
-                if (have_road) anchor_pos = init_road;
+                Vec3 anchor_pos = native_mid;
+                float grid_lat_bias = 0.0f;
+                const bool have_road = ground_->road_middle(last_v, start.material, native_mid, init_road, &road_width);
+                if (have_road) {
+                    // Preserve any lateral offset between the painted grid centerline and road_middle
+                    // (e.g. Suzuka's paved pit-exit apron shifts road_middle toward the pit wall).
+                    grid_lat_bias = (native_mid.x - init_road.x) * anchor_right.x + (native_mid.z - init_road.z) * anchor_right.z;
+                    grid_lat_bias = std::clamp(grid_lat_bias, -3.5f, 3.5f);
+                    anchor_pos = init_road;
+                }
                 const bool two_by_two = native_zigzag || (have_road && road_width >= 7.5f);
                 const float back_dist = two_by_two
                     ? std::max(3.5f, row_step * float(extra / 2 + 1) - (extra % 2 == 0 ? stagger : 0.0f))
-                    : 7.5f * float(extra + 1);
+                    : 10.0f * float(extra + 1);
                 const int walk_steps = std::max(1, int(std::ceil(back_dist / 6.0f)));
                 const float ds = back_dist / float(walk_steps);
                 Vec3 cur_pos = anchor_pos;
@@ -344,10 +362,10 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
                     const float side = (extra % 2 == 0) ? even_side : -even_side;
                     float lat_mag = native_half_lat;
                     if (width > 5.0f) {
-                        const float safe_lat = std::max(1.4f, width * 0.5f - 1.4f);
+                        const float safe_lat = std::max(1.4f, width * 0.5f - 1.3f);
                         lat_mag = std::min(lat_mag, safe_lat);
                     }
-                    const float lat = lat_mag * side;
+                    const float lat = grid_lat_bias + lat_mag * side;
                     at.pos.x += rx * lat;
                     at.pos.z += rz * lat;
                 }
