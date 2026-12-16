@@ -11,6 +11,7 @@
 //                                ; files have it (jp us gr fr it uk bel aus) too
 //   icon = images/tesla_icon.png ; the country page's button (128 x 84)
 //   logo = images/tesla_logo.png ; the dealer page's logo (378 x 135, transparent)
+//   photos = images/a.png, images/b.png ; Spec II's dealer page (960 x 450; another shape is cropped); none: its cars' pictures
 
 #include "gt4r/formats/db/mod_cars.h"
 
@@ -27,9 +28,11 @@ struct ModMakerDef {
     std::string name;    // what the pages show
     std::string country; // a country code of the program's list ("US")
     std::string icon, logo, description; // the mod's files, from its folder
+    std::vector<std::string> photos;     // the same
     std::string mod, file;
     int maker = -1, tuner = -1, country_number = -1; // the numbers it is given (the car table's columns)
     std::string folder() const;                      // the mod's folder (the one makers/ is in), with its slash
+    std::vector<std::string> photo_files() const;    // the photos' host paths
 };
 
 // A maker file; none with `error` set when it cannot be one. `key` is the file's name.
@@ -58,8 +61,11 @@ public:
 
     // A mod maker's picture the menus ask for by its key: the country page's button "image/piece/tuner_logo2/<key>.png" (its
     // icon), the dealer page's logo "piece/tuner_logo/<key>.img" and its tune shop's "piece/tuneshop_logo/<key>.img" (DealerData
-    // getSubTuner: the dealer's own without a sub-tuner; its logo). `png` the mod's file; no stand-in of the disc's.
+    // getSubTuner: the dealer's own without a sub-tuner; its logo). `png` the mod's file; no stand-in of the disc's. The tune shop's picture at the left, "piece/tuneshop_left/<key>.img",
+    // is the disc's own for a maker without one (nothing.img).
     std::optional<ModCars::Picture> picture(std::string_view path) const;
+    // The maker's key and the number of a dealer's photo by its path, "piece/tuner_screen/img/<key>_<n>.img" (Spec II's).
+    static std::optional<std::pair<std::string, size_t>> photo_of(std::string_view path);
 
 private:
     std::vector<ModMakerDef> makers_;

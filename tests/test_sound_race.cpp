@@ -18,7 +18,9 @@
 #include "gt4r/formats/course/runway.h"
 #include "gt4r/formats/course/runway_gtrw.h"
 #include "gt4r/formats/sound/sound_index.h"
+#include "gt4r/formats/db/specdb.h"
 #include "gt4r/sim/program.h"
+#include "gt4r/sim/rules_feel.h"
 #include "gt4r/sim/session.h"
 #include "vfs/vfs.h"
 
@@ -44,6 +46,9 @@ double rms(const std::vector<s16>& pcm, size_t from, size_t frames) {
     side_energy(pcm, from, frames, l, r);
     return std::sqrt((l + r) / double(2 * frames));
 }
+
+// The race's tables of a disc's program, Spec II's by its own rules.
+audio::RaceSoundTables tables_of(Disc& disc) { return audio::RaceSoundTables::from_program(disc.program_image()->program, disc.info().specii); }
 
 // The Gran Turismo 4 disc of GT4R_DISC whose program's tables are mapped (sessions); null without one.
 Disc* full_disc() {
@@ -286,12 +291,62 @@ TEST(sound_race_course_ambience) {
     CHECK(near(c.reverb_target(), 0.125, 1e-6) && near(c.channel(audio::CourseSound::Sea).left, c.channel(audio::CourseSound::Sea).right, 1e-6));
 }
 
+// Spec II's whine by its Transmission volume option, whose columns are read off the table's end: "loud" is the next row's
+// column 1 and nothing for the last view, "off" is silent; the option comes as "tm=" in a spare option's text.
+TEST(sound_race_specii_whine_volume) {
+    using V = audio::SoundView;
+    const audio::RaceSoundTables t = audio::RaceSoundTables::specii_baseline();
+    CHECK(t.specii && t.found_afterfire);
+    CHECK(near(t.gear_whine_gain(V::InCarTarget, 2), 3.5, 1e-5) && near(t.gear_whine_gain(V::ChaseTarget, 2), 2.2, 1e-5));
+    CHECK(near(t.gear_whine_gain(V::InCarTarget, 1), 2.5, 1e-5) && near(t.gear_whine_gain(V::InCarTarget, 3), 4.7, 1e-5));
+    CHECK(t.gear_whine_gain(V::Other, 3) == 0 && t.gear_whine_gain(V::InCarTarget, 0) == 0 && t.gear_whine_gain(V::ChaseTarget, 9) == t.gear_whine_gain(V::ChaseTarget, 2));
+    std::map<std::string, std::variant<s32, float, std::string>> o;
+    CHECK(audio::race_sound_options(o).whine_volume == 2);
+    o["entrance_addr"] = std::string("r=0;o=-1;vm=1;c=8;g=-1;tm=0");
+    CHECK(audio::race_sound_options(o).whine_volume == 0);
+    o["entrance_addr"] = std::string("tm=3;r=0");
+    CHECK(audio::race_sound_options(o).whine_volume == 3);
+    o["entrance_addr"] = std::string("gt4-pubeta.muis.pdonline.scea.com");
+    CHECK(audio::race_sound_options(o).whine_volume == 2);
+}
+
+// Spec II's rule for the two banks' levels, against its program running (a Fiat 500R at Tsukuba: the torque with the
+// throttle open, the friction, the load, the clutch -> the bytes it rested at); GT4's own rule for the same.
+TEST(sound_race_specii_levels) {
+    struct Row { float full, friction, load; s32 clutch; int engine, exhaust; };
+    const Row rows[] = {{25.9f, 75.6f, 1.0f, 1, 11, 11}, {27.4f, 71.2f, 0.0f, 1, 11, 2}, {32.1f, 57.3f, 0.0f, 1, 9, 2}, {33.4f, 52.3f, 1.0f, 3, 6, 11}};
+    sim::rules::FeelTables t;
+    t.specii = true;
+    using F = gt3r::ee::F;
+    t.cue[25] = t.cue[26] = F::raw(0x3DCCCCCD);
+    for (const Row& r : rows) {
+        gt3r::sim::exact::Car c{};
+        c.torque_friction = F(r.friction), c.torque_wot = F(r.full);
+        c.turbo_load = F(r.load), c.clutch = decltype(c.clutch)(r.clutch);
+        c.x4e4 = 12, c.x4e5 = 11;
+        for (int i = 0; i < 30; ++i) sim::rules::engine_sound(c, t, 0, 3);
+        std::printf("  load %.0f: %d %d (the program %d %d)\n", double(r.load), int(c.x4e4), int(c.x4e5), r.engine, r.exhaust);
+        CHECK(std::abs(int(c.x4e4) - r.engine) <= 1 && int(c.x4e5) == r.exhaust);
+    }
+}
+
+// A database whose set has no car names in the menus' language gives the American ones (Spec II: american and japanese only).
+TEST(specdb_language_without_names) {
+    const auto list = [](const std::string& dir) {
+        if (dir == "specdb") return std::vector<std::string>{"GT4_PREMIUM_US2560/"};
+        return std::vector<std::string>{"CAR_NAME_american.dbt", "CAR_NAME_japanese.dbt", "CAR_VARIATION_german.dbt", "italian_StrDB.sdb"};
+    };
+    const auto none = [](const std::string&) { return std::optional<Bytes>(); };
+    CHECK(db::SpecDb(none, list, "italian").language() == "american");
+    CHECK(db::SpecDb(none, list, "german").language() == "american");
+    CHECK(db::SpecDb(none, list, "japanese").language() == "japanese");
+}
+
 // The program's tables, found in each disc's program.
 TEST(sound_race_tables_on_disc) {
     if (test::discs().empty()) SKIP("no disc");
     for (const auto& disc : test::discs()) {
-        const Bytes core = disc->read_program();
-        const audio::RaceSoundTables t = audio::RaceSoundTables::from_core(core);
+        const audio::RaceSoundTables t = tables_of(*disc);
         std::printf("  %s: gains %s, microphones %s, numbers %s\n", disc->info().game == Game::GT4 ? "Gran Turismo 4" : "Prologue",
                     t.found_gains ? "found" : "not found", t.found_mics ? "found" : "not found", t.found_params ? "found" : "not found");
         using V = audio::SoundView;
@@ -306,6 +361,18 @@ TEST(sound_race_tables_on_disc) {
             continue;
         }
         CHECK(t.found() && t.option_level && t.layer_adsr1 == audio::LayerPlayer::kAdsr1);
+        if (disc->info().specii) {
+            // Spec II's own: every number kept in the source is the program's, and the read ones are not the fallback's.
+            const audio::RaceSoundTables known = audio::RaceSoundTables::specii_baseline();
+            CHECK(t.specii && t.gain == known.gain && t.whine_gain == known.whine_gain && t.afterfire == known.afterfire);
+            for (int m = 0; m < 3; ++m)
+                for (int n = 0; n < 3; ++n)
+                    CHECK(near(t.mic(audio::OutputMode(m), n).slope, known.mic(audio::OutputMode(m), n).slope, 1e-5) && near(t.mic(audio::OutputMode(m), n).reach, 9, 1e-5));
+            CHECK(near(t.params.wake, 0.8, 1e-6) && near(t.params.clash_mid, 0.3, 1e-6) && near(t.params.clash_hard, 0.5, 1e-6));
+            CHECK(near(t.params.wind_gain, known.params.wind_gain, 1e-7) && near(t.params.incar_gain, known.params.incar_gain, 1e-6));
+            CHECK(near(t.params.whine_pitch_rate, known.params.whine_pitch_rate, 1e-5) && near(t.params.incar_max, 2.8, 1e-6));
+            CHECK(near(t.params.roar_speed_hi, known.params.roar_speed_hi, 0.1) && near(t.params.wind_speed_hi, known.params.wind_speed_hi, 0.1));
+        }
         // The afterfire's table (0x622320): a road car's own muffler without a boost from 500 PS to
         // 1000, a racing car's from 100 PS to 400.
         CHECK(t.found_afterfire && t.afterfire[0] == 50 && t.afterfire[1] == 100 && t.afterfire[14] == 10 && t.afterfire[15] == 40);
@@ -371,7 +438,7 @@ TEST(sound_race_boosted_levels_on_disc) {
     audio::OfflineSound out(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     audio::CarSound given(vfs, out.mixer(), &out.driver(), library), worked(vfs, out.mixer(), &out.driver(), library);
     given.set_mix(mix), worked.set_mix(mix);
     CHECK(given.load(cars[0]) && worked.load(cars[0]));
@@ -405,7 +472,7 @@ TEST(sound_race_car_mix_on_disc) {
         if (disc->info().game != Game::GT4) continue;
         gt3r::Vfs vfs(&disc->volume());
         auto mix = std::make_shared<audio::RaceMix>();
-        mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+        mix->tables = tables_of(*disc);
         const auto render = [&](race::Vec3 at, race::Vec3 velocity, audio::CarSound::Report* report) {
             audio::OfflineSound s(false);
             audio::CarSound car(vfs, s.mixer());
@@ -456,7 +523,7 @@ TEST(sound_race_engine_against_original) {
     gt3r::Vfs vfs(&disc->volume());
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     mix->master = library->levels().level(int(audio::OutputMode::Stereo), sound::VolumeTable::Race) * 115.0f / 128.0f;
     const auto render = [&](float rpm, audio::SoundListener::Kind kind, audio::CarSound::Report& report) {
         audio::OfflineSound s(false);
@@ -503,7 +570,7 @@ TEST(sound_race_surround_cue_on_disc) {
     gt3r::Vfs vfs(&disc->volume());
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     const auto render = [&](bool cue, audio::SoundListener::Kind kind) {
         audio::OfflineSound s(false);
         s.mixer().set_surround_cue(cue);
@@ -538,7 +605,7 @@ TEST(sound_race_gear_whine_on_disc) {
     audio::OfflineSound s(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     audio::CarSound car(vfs, s.mixer(), &s.driver(), library);
     car.set_mix(mix);
     CHECK(car.load("impreza_wrc_03"));
@@ -608,7 +675,7 @@ TEST(sound_race_heartbeat_on_disc) {
     if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
     gt3r::Vfs vfs(&disc->volume());
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     const std::string cars[] = {"nike_one_04", "ka_01"};
     const std::unique_ptr<sim::Session> session = sim::Session::open(*disc, "tsukuba", cars);
     CHECK(audio::sound_state(*session, 0).heart && !audio::sound_state(*session, 1).heart);
@@ -644,7 +711,7 @@ TEST(sound_race_pit_effects_on_disc) {
         CHECK(e != nullptr && e->bank == 3);
     }
     audio::OfflineSound s(false);
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()));
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc));
     const audio::CarSoundState none[] = {audio::CarSoundState{}};
     for (int i = 0; i < 30; ++i) sound.update(none, audio::SoundListener{}, -1), s.advance(1); // (the master fades in)
     const size_t from = s.pcm.size();
@@ -693,7 +760,7 @@ TEST(sound_race_replay_from_recording_on_disc) {
     gt3r::Vfs vfs(&disc->volume());
     audio::OfflineSound s(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()));
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc));
     CHECK(sound.add_car("nsx_r_02"));
     race::CarInput in;
     std::vector<std::vector<race::CarState>> history;
@@ -738,7 +805,7 @@ TEST(sound_race_session_on_disc) {
     std::vector<std::string> streams;
     audio::StreamPlayer music;
     music.play = [&](const std::string& path, bool, float level) { return streams.push_back(path), level > 0; };
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), music);
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc), music);
     for (const std::string& l : labels) CHECK(sound.add_car(l));
     sound.set_course(file.section(data, course::kSlotSound), road);
     // (each car's state from the record: plausible numbers)
@@ -746,7 +813,7 @@ TEST(sound_race_session_on_disc) {
     std::printf("  car 0: engine place %d, drag %.3f, tire widths %.3f / %.3f m, surface %d\n", st.engine_place, double(st.drag),
                 double(st.wheels[0].width), double(st.wheels[3].width), st.wheels[0].surface);
     {
-        const audio::RaceSoundTables tables = audio::RaceSoundTables::from_core(disc->read_program());
+        const audio::RaceSoundTables tables = tables_of(*disc);
         for (size_t i = 0; i < 2; ++i) {
             const audio::CarSoundState a = audio::sound_state(*session, i, &tables);
             std::printf("  car %zu: spec kind %d, afterfire chance %.3f\n", i, session->spec(i).b(0x120), double(a.afterfire_chance));
@@ -821,7 +888,7 @@ TEST(sound_race_two_cameras_on_disc) {
     const auto level = [&](bool two, size_t loud) {
         audio::OfflineSound s(false);
         auto library = std::make_shared<audio::SoundLibrary>(vfs);
-        audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), {});
+        audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc), {});
         CHECK(sound.add_car("ka_01") && sound.add_car("ka_01"));
         sound.set_course(file.section(data, course::kSlotSound), road);
         sound.start();
@@ -868,7 +935,7 @@ TEST(sound_race_rolling_start_and_replay) {
     music.play = [&](const std::string& path, bool, float level) { return streams.push_back({path, level}), playing = true; };
     music.stop = [&] { playing = false; };
     music.playing = [&] { return playing; };
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), music);
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc), music);
     audio::RaceSoundOptions o;
     o.music = 64, o.replay_music = 128;
     sound.set_options(o);
@@ -930,7 +997,7 @@ TEST(sound_race_standing_start_replay) {
     std::vector<std::pair<std::string, float>> played;
     audio::StreamPlayer music;
     music.play = [&](const std::string& path, bool, float level) { return played.emplace_back(path, level), true; };
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), music);
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc), music);
     audio::RaceSoundOptions o;
     o.music = 64, o.replay_music = 128;
     sound.set_options(o);
@@ -974,7 +1041,7 @@ TEST(sound_race_recorded_race_as_replay) {
     std::vector<std::pair<std::string, float>> played;
     audio::StreamPlayer music;
     music.play = [&](const std::string& path, bool, float level) { return played.emplace_back(path, level), true; };
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), music);
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc), music);
     audio::RaceSoundOptions o;
     o.music = 0, o.replay_music = 128;
     sound.set_options(o);
@@ -1003,7 +1070,7 @@ TEST(sound_race_afterfire_rule) {
     audio::OfflineSound s(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     mix->master = 0.4f;
     audio::CarSound car(vfs, s.mixer(), &s.driver(), library);
     car.set_mix(mix);
@@ -1037,7 +1104,7 @@ TEST(sound_race_free_run_duck) {
     gt3r::Vfs vfs(&disc->volume());
     audio::OfflineSound s(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()));
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc));
     const auto steps = [&](int n) {
         for (int i = 0; i < n; ++i) sound.update(std::span<const audio::CarSoundState>{}, audio::SoundListener{}, -1);
     };
@@ -1064,7 +1131,7 @@ TEST(sound_race_prologue_master) {
     gt3r::Vfs vfs(&disc->volume());
     audio::OfflineSound s(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()));
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc));
     audio::RaceSoundOptions o;
     o.effects = 64;
     sound.set_options(o);
@@ -1076,7 +1143,7 @@ TEST(sound_race_prologue_master) {
     std::vector<std::pair<std::string, float>> played;
     audio::StreamPlayer music;
     music.play = [&](const std::string& path, bool, float level) { return played.emplace_back(path, level), true; };
-    audio::RaceSound race(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), music);
+    audio::RaceSound race(vfs, s.mixer(), s.driver(), library, tables_of(*disc), music);
     race.begin_run(audio::RaceMusic::Race, 2);
     race.start();
     CHECK(played.size() == 1 && played[0].first.find("str01j") != std::string::npos && played[0].second == 1.0f && race.report().starts == 1);
@@ -1099,7 +1166,7 @@ TEST(sound_race_prologue_in_car) {
     audio::with_surround_cue(s.mixer());
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc->read_program());
+    mix->tables = tables_of(*disc);
     CHECK(mix->tables.prologue);
     audio::CarSound car(vfs, s.mixer(), &s.driver(), library);
     car.set_mix(mix);
@@ -1152,7 +1219,7 @@ TEST(sound_race_prologue_crowds) {
     gt3r::Vfs vfs(&disc->volume());
     audio::OfflineSound s(false);
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()));
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc));
     Bytes data;
     course::CourseFile file;
     CHECK(sound.add_car("fairlady_240zg_71"));
@@ -1196,7 +1263,7 @@ TEST(sound_race_music_by_kind) {
     audio::StreamPlayer music;
     music.play = [&](const std::string& path, bool, float) { return played.push_back(path.substr(path.rfind('/') + 1)), true; };
     music.playing = [] { return true; };
-    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, audio::RaceSoundTables::from_core(disc->read_program()), music);
+    audio::RaceSound sound(vfs, s.mixer(), s.driver(), library, tables_of(*disc), music);
     const auto run = [&](audio::RaceMusic kind, int start) {
         played.clear();
         sound.begin_run(kind, start);

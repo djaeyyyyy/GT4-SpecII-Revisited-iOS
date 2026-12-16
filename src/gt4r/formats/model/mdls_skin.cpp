@@ -3,6 +3,7 @@
 #include "gt4r/formats/model/mdls.h"
 
 #include "base/ee_float.h"
+#include "formats/ps2/vif.h"
 
 #include <cmath>
 #include <cstdint>
@@ -27,6 +28,42 @@ std::string text_at(ByteSpan d, size_t o) {
 
 void need(ByteSpan d, size_t at, size_t n) {
     if (at > d.size() || d.size() - at < n) throw FormatError("MDLS skin: data out of range");
+}
+
+// Online stores batches in a DMA END tag with four interleaved VU destinations.
+// Each vertex uses three matrix offsets (four quadwords per bone) and V4-5 weights.
+SkinBlock read_vif_skin(ByteSpan d, size_t at) {
+    need(d, at, 32);
+    const size_t bytes = size_t(rd16(d, at + 16)) * 16;
+    need(d, at + 32, bytes);
+    SkinBlock block;
+    block.dest = d[at + 5];
+    block.end = at + 32 + bytes;
+    block.vertices.resize(d[at + 4]);
+    const float scale = f32_at(d, at);
+    std::array<size_t, 4> written{};
+    for (const auto& cmd : gt3r::ps2::parse_vif(d.subspan(at + 24, bytes + 8))) {
+        if (!cmd.is_unpack()) continue;
+        const auto u = cmd.unpack();
+        if (u.addr < 0x80 || u.addr > 0x83) throw FormatError("MDLS skin: unknown VU destination");
+        const size_t lane = u.addr - 0x80;
+        constexpr u8 formats[] = {0x69, 0x6a, 0x6f, 0x6a};
+        if (cmd.cmd() != formats[lane] || u.count > block.vertices.size() - written[lane])
+            throw FormatError("MDLS skin: invalid VU vertex batch");
+        for (size_t i = 0; i < u.count; ++i) {
+            SkinVertex& v = block.vertices[written[lane]++];
+            for (size_t k = 0; k < 3; ++k) {
+                if (lane == 0) v.pos[k] = float(s16(rd16(u.data, 6 * i + 2 * k))) * scale;
+                else if (lane == 1) v.normal[k] = float(std::int8_t(u.data[3 * i + k])) / 127.0f;
+                else if (lane == 2) v.weights[k] = float((rd16(u.data, 2 * i) >> (5 * k)) & 31) / 16.0f;
+                else v.bones[k] = u.data[3 * i + k] / 4;
+            }
+        }
+    }
+    for (size_t lane = 0; lane < written.size(); ++lane)
+        if ((lane != 1 || block.dest) && written[lane] != block.vertices.size())
+            throw FormatError("MDLS skin: incomplete VU vertex batch");
+    return block;
 }
 
 } // namespace
@@ -69,6 +106,8 @@ SkinBlock read_skin_block(ByteSpan d, size_t at, bool packed) {
         // follows), u8 4, u8 bone[4], then per vertex s16 position[3] x scale, (s8 normal[3] / 127
         // when they have a place), s8 weight[4] / 127.
         need(d, at, 6);
+        if (d.size() - at >= 20 && d[at + 7] == 0xFD && d[at + 6] == d[at + 4] && d[at + 19] == 0x70)
+            return read_vif_skin(d, at);
         const float scale = f32_at(d, at);
         const u32 n = d[at + 4];
         b.dest = d[at + 5];

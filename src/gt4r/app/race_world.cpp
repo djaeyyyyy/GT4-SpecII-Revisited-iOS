@@ -503,12 +503,12 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
         std::shared_ptr<const gt3r::CoreImage> program;
         try {
             if (app.disc()) program = app.disc()->program_image();
-        } catch (const std::exception&) { // the Spec II fallback mix is used if its program cannot be read
+        } catch (const std::exception&) { // Spec II's known numbers are used if its program cannot be read
         }
         const bool specii_audio = app.disc() && app.disc()->info().specii;
         m.sound = std::make_unique<audio::RaceSound>(vfs, engine.voices(), sound->driver(), sound->library_ptr(),
                                                      audio::RaceSoundTables::from_program(program ? ByteSpan(program->program) : ByteSpan{}, specii_audio),
-                                                     music, specii_audio);
+                                                     music);
         for (const WorldEntry& e : setup.entries)
             if (!m.sound->add_car(*app.db(), e.label, e.equipment ? &*e.equipment : nullptr)) LOG_WARN("Drive: no engine sound for %s", e.label.c_str());
         m.sound->set_course(course_->section(course::kSlotSound), std::make_shared<const course::Runway>(course_->road()));

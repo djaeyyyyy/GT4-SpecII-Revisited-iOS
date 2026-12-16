@@ -14,9 +14,9 @@ desktop build configured with `-DGT3R_XR=ON`. Every other build compiles none of
 |---|---|
 | Linux + Monado's simulated headset | ✅ the session starts, frames go out, the menus and the app's pages show on the screen (pictures of the canvas: Settings, the opening movie); stereo races in the chase view, the in-car view (the mirror and the display on the panel) and at night (Route 5: the lamps' glows in each eye), the eyes offset from each other; the own car's body round the in-car view sits the player in the car's driver's seat (the NSX-R: on the right) |
 | macOS (a build with `GT3R_XR=ON`) | ✅ compiles; with no OpenXR runtime it opens the normal window (its pictures are the flat build's, byte for byte) |
-| Meta Quest 3 / 3S / Pro / 2 (`-Pquest`) | ⚠️ debug APK builds; not packaged for the ReSpecII release or checked on a headset |
-| Linux arm64 (Steam Frame) | ✅ a local build starts on a Steam Frame; not packaged for the ReSpecII release; races in the headset not yet checked |
-| PC VR (Quest Link, SteamVR) | ⚠️ the shared engine supports it, but this project does not package a ReSpecII VR release |
+| Meta Quest 3 / 3S / Pro / 2 (`-Pquest`) | ⚠️ packaged as `gt4r-specii-quest.apk`; not checked on a headset |
+| Linux arm64 (Steam Frame) | ✅ a local build starts on a Steam Frame; packaged as `gt4r-specii-linux-arm64-vr.AppImage`; races in the headset not yet checked |
+| PC VR (Quest Link, SteamVR) | ⚠️ packaged as `gt4r-specii-windows-x64-vr.zip`; starts without a headset; not checked on one |
 
 ## How it works
 
@@ -79,9 +79,7 @@ Desktop: `cmake -S . -B build-xr -DGT3R_XR=ON` (SDL's development branch at the 
 `-DFETCHCONTENT_SOURCE_DIR_SDL3=<path>`). Windows also gets the Khronos OpenXR loader next to `gt4r.exe`; Linux builds it from source and `gt4r` finds it by
 its run path (in a package, `lib/libopenxr_loader.so.1`). The package (`cmake --install`) carries it.
 
-The shared engine can build VR versions, but the ReSpecII release workflow does not package them: GT4 SpecII Revisited
-releases currently provide Windows x64, Linux x86_64 and Android phone builds only. A locally built VR version does not
-have a matching SpecII release update asset.
+Releases carry the VR versions as packages of their own: Windows x64 PC VR, Meta Quest and Linux arm64.
 
 ## Testing without a headset
 

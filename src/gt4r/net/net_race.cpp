@@ -40,7 +40,7 @@ void NetRace::attach(sim::Session& race) {
     std::vector<NetField::CarInfo> info;
     for (size_t w = 0; w < seats_.size(); ++w) {
         const RaceCar& c = race_.cars[seats_[w]];
-        info.push_back({c.id, c.player, c.asm_on, c.tcs_on, w < race.cars().size() ? race.record(w).p.top_speed.host() : 0.0f});
+        info.push_back({c.id, c.player, c.asm_on, c.tcs_on, w < race.cars().size() ? race.record(w).p.top_speed.host() : 0.0f, c.local_cpu});
     }
     const u32 tick = field_ ? field_->tick() : 0;
     field_ = std::make_unique<NetField>(race, std::move(info), 0);
@@ -103,7 +103,10 @@ void NetRace::handle(const gt3r::net::Event& e) {
         }
         break;
     case K::Contact:
-        if (w > 0 && field_ && int(e.target) == int(standing_[0].id)) field_->take_hit(size_t(w), e.contact, clock_);
+        if (w > 0 && field_) {
+            const int target = world_of(e.target);
+            if (target >= 0) field_->take_hit(size_t(w), e.contact, clock_, size_t(target));
+        }
         break;
     case K::Flag: { // (the host: a warning about a player)
         const int by = world_of(e.flag.reporter);
@@ -195,7 +198,8 @@ void NetRace::before_step(s64 clock) {
     if (!field_) return;
     if (!lost_)
         for (size_t w = 1; w < standing_.size(); ++w)
-            if (const gt3r::net::Session::Remote* r = net_->remote(standing_[w].id)) field_->receive(w, r->snap, clock);
+            if (!field_->local(w))
+                if (const gt3r::net::Session::Remote* r = net_->remote(standing_[w].id)) field_->receive(w, r->snap, clock);
     field_->before_step(clock);
 }
 
@@ -217,9 +221,11 @@ void NetRace::after_step(s64 clock, const race::CarInput& ours, int laps) {
         }
     if (!lost_ && net_->joined() && !retired_) {
         net_->send_state(s);
+        for (size_t w = 1; w < standing_.size(); ++w)
+            if (field_->local(w)) net_->send_cpu_state(field_->state(w, clock, sim_ ? sim_->record(w).laps : laps));
         ++states_sent_;
         for (const NetField::Sent& h : field_->hits()) {
-            net_->send_contact(standing_[h.car].id, h.hit);
+            net_->send_contact(standing_[h.car].id, h.hit, field_->local(h.from) ? standing_[h.from].id : -1);
             s64& last = hit_logged_[h.car];
             if (clock - last > 3000) LOG_INFO("Online: our car hit %s's (%.0f N s) at %.2f s", standing_[h.car].player.c_str(), std::hypot(h.hit.jx, h.hit.jz), double(clock) / kUnits);
             last = clock;
@@ -250,7 +256,18 @@ void NetRace::finished(s64 units, s64 best_units) {
 }
 
 void NetRace::observed_finish(size_t car, s64 units) {
-    if (car < seen_.size() && seen_[car] < 0) seen_[car] = units;
+    if (car < seen_.size() && seen_[car] < 0) {
+        seen_[car] = units;
+        if (field_ && field_->local(car)) set_cpu_finish(car, units, -1);
+    }
+}
+
+void NetRace::set_cpu_finish(size_t car, s64 units, s64 best_units) {
+    if (!field_ || car >= standing_.size() || !field_->local(car) || standing_[car].finished) return;
+    Standing& s = standing_[car];
+    s.finished = true, s.time_units = units, s.best_units = best_units;
+    field_->set_finished(car);
+    if (!lost_ && net_->is_host()) net_->send_cpu_finish(s.id, double(units) / kUnits, best_units >= 0 ? double(best_units) / kUnits : -1.0);
 }
 
 void NetRace::retire() {

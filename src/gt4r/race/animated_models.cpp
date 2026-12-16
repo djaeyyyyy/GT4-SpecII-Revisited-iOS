@@ -131,7 +131,7 @@ ProgramUse scan_program(ByteSpan b, size_t start) {
             }
             if (op == 0x08) {
                 if (a + 1 > b.size()) return use;
-                pc = size_t(s64(a) + std::int8_t(b[a]));
+                pc = mdls::jump8_target(a, b[a]);
                 continue;
             }
             if (op == 0x09) {

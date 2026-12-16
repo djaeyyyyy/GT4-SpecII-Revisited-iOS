@@ -37,6 +37,9 @@ bool class_attribute(const std::string& n) {
         "x", "y", "w", "h", "sx", "sy", "visible", "can_focus", "can_default", "active", "insensitive", "scale", "rotate", "translate", "skew",
         "opacity", "navigate_source", "navigate_target", "navigate_box", "tooltip_key", "tooltip", "packing", "pack_allocate_x", "pack_allocate_y",
         "pack_reverse", "pack_expand_x", "pack_expand_y", "pack_fill_x", "pack_fill_y", "minimum_width", "minimum_height",
+        // GT4 Online's MWidget and MBox
+        "packable", "pack_children", "pack_allocate_w", "pack_allocate_h", "pack_side", "pack_type_x", "pack_type_y", "pack_pad_left",
+        "pack_pad_right", "pack_pad_top", "pack_pad_bottom", "inner_pad_left", "inner_pad_right", "inner_pad_top", "inner_pad_bottom",
         // MColorFace, MColorWindow
         "alpha",
         // MImageFace, MFlashFace
@@ -183,6 +186,7 @@ std::shared_ptr<LiveWidget> LiveWidget::copy() const {
     auto w = std::make_shared<LiveWidget>();
     w->data = data, w->name = name, w->parent = parent, w->runtime = runtime, w->state = state & (kActive | kInsensitive);
     w->item_w = item_w, w->item_h = item_h;
+    w->pack = pack, w->pack.seen = 0;
     w->is_class = is_class, w->base = base, w->attributes = attributes;
     // The script's functions and values; the children are copied below.
     for (const auto& [n, cell] : members)
@@ -347,6 +351,7 @@ void LiveWidget::set(const std::string& n, const Value& v) {
     if (const int bit = n == "scale_x" ? 1 : n == "scale_y" ? 2 : 0; bit && data.has("adjust_scale"))
         set_property("adjust_scale", Value::integer(int(data.number("adjust_scale")) & ~bit));
     set_property(n, v);
+    if (n == "packing") set_property("packable", v), set_property("pack_children", v); // (GT4 Online's 0x3D5740; retail has only `packing`)
     if (rect_index(n) >= 2) faces_follow(*this); // (a face's rectangle is a share of its parent's)
     if (n == "index" && is_select_box(*this)) select_box_layout(*this, true);
     // A text given directly replaces the one looked up by key.

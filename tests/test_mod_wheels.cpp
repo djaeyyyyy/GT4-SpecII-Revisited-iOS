@@ -55,6 +55,7 @@ menu::Runtime::Config menus_config(Disc& d) {
         return out;
     };
     config.program = [&d] { return d.read_program(); };
+    config.program_image = [&d] { return d.program_image(); }, config.specii = d.info().specii; // (Spec II's program, as the app reads it)
     config.region = d.info().region, config.product = d.info().product;
     return config;
 }

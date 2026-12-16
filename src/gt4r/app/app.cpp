@@ -4,6 +4,7 @@
 #include "gt4r/app/launcher.h"
 #include "gt4r/app/online.h"
 #include "gt4r/app/presence.h"
+#include "gt4r/app/scoreboard.h"
 #include "gt4r/app/updates.h"
 
 #include "gt4r/input/player_controls.h"
@@ -720,6 +721,7 @@ SDL_AppResult App::iterate() {
 
     apply_screen_changes();
     updates().poll(*this);
+    Scoreboard::poll(*this);
     music_.poll();
     // (the song a run ended on, for the next run's [music] next_race = same, and the next start's)
     if (const std::string last = music_.last_song().text(); !last.empty() && last != config_.get("music", "race_song").value_or("")) {

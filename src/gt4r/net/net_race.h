@@ -62,6 +62,7 @@ public:
     // Our car finished (the race's time and the best lap in units of 1/3000 s; -1 no lap); a car our race saw finish.
     void finished(s64 units, s64 best_units);
     void observed_finish(size_t car, s64 units);
+    void set_cpu_finish(size_t car, s64 units, s64 best_units);
     // We leave the race (the lobby's session stays).
     void retire();
 

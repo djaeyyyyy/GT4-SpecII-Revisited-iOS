@@ -206,8 +206,10 @@ race's driver sets.
   camera motions, 0x11 / 0x12 two- and three-name values; each multiplies the current matrix
   from the left in the program's row form, a node takes the current matrix (a node after a node
   without a push is its child). A clip's +0x04 is its loop start. A bone takes the node of its
-  name: palette[slot] = inverse bind x the node's matrix (0x42A660); the first bone's place is
-  taken out of all and put back on the draw (0x4289E0, a precision measure).
+  name: the program's row-vector palette is inverse bind x the node's matrix (0x42A660); the first
+  bone's place is taken out of all and put back on the draw (0x4289E0, a precision measure). `Mat4`
+  stores the transposed column-vector representation, so the code must multiply node x inverse bind.
+  Reversing this order can send animated character vertices far outside their intended pose.
 
 ## Cars: `CAR4`
 

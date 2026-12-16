@@ -12,8 +12,12 @@
 #include "race/hood_camera.h"
 #include "render/math3d.h"
 
+#include <map>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace gt4r::race {
@@ -72,6 +76,16 @@ struct ViewPose {
 // are a cut apart (the eye more than `cut` metres away, or another lens or body setting).
 ViewPose blend_poses(const ViewPose& a, const ViewPose& b, float t, float cut = 3.0f);
 
+// One of the numbers Spec II's scripts keep in option.entrance_addr ("r=0;o=-1;..;c=8;g=-1;tm=2"); none when it is not there.
+std::optional<int> specii_setting(const std::map<std::string, std::variant<gt3r::s32, float, std::string>>& options, std::string_view key);
+
+// Spec II's own camera settings (its settings page's Bonnet, Interior, Roof and Loose Chase Camera), kept by its scripts as the
+// bits of "c=" in option.entrance_addr: 1, 2, 8 and 4. docs/formats/camera.md "Spec II's views".
+struct SpecIICameras {
+    bool bonnet = false, interior = false, roof = true, loose = false;
+    static SpecIICameras from_options(const std::map<std::string, std::variant<gt3r::s32, float, std::string>>& options);
+};
+
 class DriveCamera {
 public:
     // The views the change-view button steps through, as camera places of the car.
@@ -82,6 +96,12 @@ public:
     // replays put view 20 on too (its places 0x621200, 0x621228), each game with its own place and look down.
     static constexpr int kPrologueViews[3] = {0, 1, 20};
     static constexpr int kHighChase = 20;
+    // Spec II's: its Bonnet Camera is the place 6 (kRoof), its Roof Camera 7, its Interior Camera 18.
+    static constexpr int kBonnet = kRoof, kSpecIIRoof = 7, kInterior = 18;
+    // The views its change-view button steps through: the in-car and the chase view, then those switched on.
+    static std::vector<int> specii_views(const SpecIICameras& c);
+    // A race's first view with them: the last race's own (`last`, -1 none) while `option` (view_type) is the one it left.
+    static int specii_first_view(const SpecIICameras& c, std::string_view option, int last);
     // Ours: the in-car view without the mirror, and a chase view from farther back.
     static constexpr int kInCarNoMirror = 100, kFarChase = 101;
     // The front bumper's place.
@@ -101,6 +121,8 @@ public:
     // Prologue's cameras: its high chase view's place, the chase view's heading on a softer spring, the in-car view without the
     // nod and the hits' jolt.
     void set_prologue(bool on) { prologue_ = on; }
+    // Spec II's chase view, its heading's spring the program's own, or the looser one its setting asks for.
+    void set_specii(const SpecIICameras& c) { specii_ = c; }
 
     // The start of a race, or a car placed anew.
     void reset(const CarState& car);
@@ -139,6 +161,7 @@ public:
 private:
     // The chase view's frame: the car's heading and pitch, each following through a spring.
     bool prologue_ = false;
+    std::optional<SpecIICameras> specii_;
     float heading_ = 0, heading_rate_ = 0, heading_accel_ = 0;
     float pitch_ = 0, pitch_rate_ = 0;
     // The in-car view's nod: the body's pitch against the road's, on a spring.

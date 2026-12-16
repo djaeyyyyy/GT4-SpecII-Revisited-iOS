@@ -1,3 +1,32 @@
+# GT4 SpecII Revisited (next)
+
+- **"PSP cars" patch for Spec II:** its 33 cars work. The Mazda Furai, both Corvette ZR1s and the RX-7 GT-Limited no longer stop the race (four more of its cars had the same fault in their models), and the RX-7 Infini III has its model
+- **FPV GT without stripes:** it has its model again, on every Spec II disc
+- **Mod makers' dealerships (Porsche, Maserati, GMC and others):** no more script error. The page shows the maker's own logo, its tune shop and photos of its cars, where it was black or kept the logo and picture of the dealer you visited before. A maker's file may name its own photos (`photos`)
+- **Prize Car Randomizer:** your mods' cars are among the prizes, beside every car of the disc
+- **Online scoreboard:** turn on Settings > Disc & saves > Online scoreboard, and the game asks after a race whether to upload your best lap. The 20 fastest laps of every track are at gtmods.site/gt4-re-specii/leaderboards, by track, car class, drivetrain and car. Your name there is the one set in Online battle. Off until you turn it on
+
+# GT4 SpecII Revisited 0.9.9
+
+**Online play now needs 0.9.9 or newer: older versions have to update to create or join online sessions. Offline play is not affected.**
+
+- **Drivers and pit crew:** whole again, with their bodies, arms and hands on the steering wheel; Spec II's figures are now read in their own format and posed right, in place of the guard that left out everything but the helmet. The same fix covers the people in GT Auto, the oil change and the photo mode
+- **Race sound:** mixed by Spec II's own rules and numbers, read from its program and checked against the game: its exhaust sounds, engine and exhaust levels on and off the throttle, gearbox whine by the Transmission volume setting. Sounds are no longer made louder than the game has them
+- **Car names:** shown in every language in the dealerships and the car lists (the disc has American and Japanese names only; the other languages now use the American ones)
+- **Spec II settings:** the settings page starts with Spec II's own defaults, and the settings are kept between runs
+- **Cameras:** Spec II's camera settings work: Loose Chase Camera swings the chase view more freely behind the car, and the bonnet, roof and interior views you switch on are in the View button's round. The settings are kept even if you close the game straight after OK
+- **Race Settings switches:** G-Meter Display, Suggested Gear Display and Steering Display now do what they say. As in the original, the steering display takes the G-meter's place and puts the small digital meters on in every view
+- **Race Gauge Mode:** the Spec II setting works: the dials or the digital meters in every view, or by the view
+- **Prize Car and Track Randomizer:** they no longer show as on when they were never switched on, and stay off once you switch them off. Settings saved by older builds are put right
+- **Photo Lab:** its tabs (Film, Photo, Slideshow, Print) and buttons are on the screen again, so saved photos can be opened; Spec II's menu pages are now laid out by its own program's rules
+- **Modern rumble:** no longer adds Spec II's own vibration, which runs nearly all the time, on top; like Gran Turismo 4's it is felt for slides, kerbs, rough ground, wheelspin, braking and hits. Spec II's own is still there as the original style
+- **Clutch pedal:** works exactly as in GT3 Revisited. Gran Turismo 4's automatic clutch no longer works against a bound clutch: it grips at any engine speed, holds the engine's full torque once it is out, and idles instead of stalling. A replay saved with a bound clutch in an older version may play differently
+- **Bigger grids:** up to 32 cars in races that allow it, with computer drivers filling the places; online up to 16 players, and the host can fill the rest of the grid with computer cars, which guests see in the lobby
+- **Online lobbies:** stay on the public list and the website for as long as they are open, also during a race; some networks made them disappear after about a minute
+- **Online races:** Browse internet lobbies opens its list of lobbies to join again, instead of going straight back to the Online Battle page; a lobby on the local network is listed once, also when its host has several network addresses
+- **New packages:** macOS (Apple silicon), Meta Quest, Windows PC VR and Linux arm64 join Windows x64, Linux x86_64 and Android. The VR packages have not been tried on a headset yet: please report what you find
+- **Download update:** on Android it downloads the new version again instead of a missing page. 0.9.9 installs over 0.9.7 and 0.9.8 and keeps saves and settings
+
 # GT4 SpecII Revisited 0.9.8
 
 SpecII build updates since 0.9.7, including community reported fixes and the new clutch / H-pattern shifter support.

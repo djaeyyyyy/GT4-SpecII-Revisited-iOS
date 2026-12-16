@@ -109,7 +109,8 @@ void widget_children_changed(Runtime& rt, LiveWidget& w);
 // The class's own step when a widget takes the focus (a scale bar's, 0x238790).
 void widget_focus_entered(Runtime& rt, LiveWidget& w);
 // Sizes and places a page's widgets that are packed by their boxes (packing.cpp).
-void pack_page(LiveWidget& page);
+// `online`: by GT4 Online's rules, which Spec II's pages are made for.
+void pack_page(LiveWidget& page, bool online = false);
 void note_face_sizes(LiveWidget& w); // the faces under it: their parents' sizes they are fractions of
 void faces_follow(LiveWidget& w);    // its faces sized anew after its own size changed
 // One frame of the widgets' own movement (scrolling, a list's rows).

@@ -55,6 +55,13 @@ std::string maker_match_key(std::string_view name) {
 
 std::string ModMakerDef::folder() const { return mod_folder_of(file, "makers"); }
 
+std::vector<std::string> ModMakerDef::photo_files() const {
+    std::vector<std::string> out;
+    for (const std::string& p : photos)
+        if (!p.empty() && p[0] != '/' && p.find("..") == std::string::npos) out.push_back(folder() + p);
+    return out;
+}
+
 std::optional<ModMakerDef> parse_mod_maker(std::string_view text, const std::string& key, std::string* error, std::vector<std::string>* warnings) {
     auto fail = [&](const std::string& m) -> std::optional<ModMakerDef> {
         if (error) *error = m;
@@ -80,6 +87,13 @@ std::optional<ModMakerDef> parse_mod_maker(std::string_view text, const std::str
             else if (k == "icon") m.icon = v;
             else if (k == "logo") m.logo = v;
             else if (k == "description") m.description = v;
+            else if (k == "photos") {
+                for (size_t at = 0; at <= v.size();) {
+                    const size_t end = std::min(v.find(',', at), v.size());
+                    if (const std::string p(trim(std::string_view(v).substr(at, end - at))); !p.empty()) m.photos.push_back(p);
+                    at = end + 1;
+                }
+            }
             else if (k == "background") {
                 if (warnings) warnings->push_back("[maker] background: not used (the dealer page's backdrop is its country's)");
             } else if (warnings) warnings->push_back("[maker] " + k + ": not a key of a maker file");
@@ -175,8 +189,24 @@ std::optional<ModCars::Picture> ModMakers::picture(std::string_view path) const 
     ModCars::Picture out;
     if (folder == "tuner_logo2") out.png = own(m->icon);
     else if (folder == "tuner_logo" || folder == "tuneshop_logo") out.png = own(m->logo);
+    else if (folder == "tuneshop_left" && !pack) out.disc = "piece/tuneshop_left/nothing.img";
     else return std::nullopt;
     return out;
+}
+
+std::optional<std::pair<std::string, size_t>> ModMakers::photo_of(std::string_view path) {
+    while (!path.empty() && path[0] == '/') path.remove_prefix(1);
+    constexpr std::string_view kFolder = "piece/tuner_screen/img/", kEnd = ".img";
+    if (path.size() <= kFolder.size() + kEnd.size() || path.substr(0, kFolder.size()) != kFolder || path.substr(path.size() - kEnd.size()) != kEnd) return std::nullopt;
+    path.remove_prefix(kFolder.size()), path.remove_suffix(kEnd.size());
+    const size_t line = path.rfind('_');
+    if (line == std::string_view::npos || line == 0 || line + 1 == path.size() || path.size() - line > 4) return std::nullopt;
+    size_t n = 0;
+    for (const char c : path.substr(line + 1)) {
+        if (c < '0' || c > '9') return std::nullopt;
+        n = n * 10 + size_t(c - '0');
+    }
+    return std::pair{std::string(path.substr(0, line)), n};
 }
 
 } // namespace gt4r::db

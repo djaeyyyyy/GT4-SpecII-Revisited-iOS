@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT4SpecIIRevisited VERSION 0.9.8 LANGUAGES C CXX)
+project(GT4SpecIIRevisited VERSION 0.9.9 LANGUAGES C CXX)
 
 # GT4 SpecII Revisited: a reimplementation of the Gran Turismo 4 engine on GT3 Revisited's engine.
 # No game data is part of this project; everything is read at runtime from the user's own

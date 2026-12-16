@@ -235,6 +235,7 @@ std::unique_ptr<menu::Runtime> menus_with(Disc& d, std::shared_ptr<const std::st
         return out;
     };
     config.program = [&d] { return d.read_program(); };
+    config.program_image = [&d] { return d.program_image(); }, config.specii = d.info().specii; // (Spec II's program, as the app reads it)
     // The disc's zone, product and language (as the app's menus: EU_carlist on the European disc).
     config.region = d.info().region, config.product = d.info().product;
     if (const std::vector<std::string> langs = menu::project_languages(config.list, "boot"); !langs.empty() && std::find(langs.begin(), langs.end(), config.language) == langs.end())

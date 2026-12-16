@@ -14,7 +14,8 @@
 // `<nation>_dealers` that have a list, the nation the one whose `<nation>2` is the maker's country code, `<key>` its hall
 // (as `<nation>_hall`) and DealerData `<key>_subtuner` none; DealerRoot shows its logo (piece/tuner_logo/<key>.img), the
 // country page its button (image/piece/tuner_logo2/<key>.png): the mod's pictures (ModMakers::picture). Arcade's makers'
-// page (ArcadeProject::MakerRoot) lists MakerData `<nation>_makers` that have cars: the key goes on its country's.
+// page (ArcadeProject::MakerRoot) lists MakerData `<nation>_makers` that have cars: the key goes on its country's. Spec II's
+// dealer page has photos of each dealer too, and its prize randomizer a list of every car (count_dealer_photos, add_to_prizes).
 
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/formats/db/mod_makers.h"
@@ -153,6 +154,37 @@ void add_mod_makers_to_nations(GameNatives& n) {
     }
 }
 
+// Spec II's dealer page shows photos in turn, how many of each dealer by its own module (GTmodeProject::DealerRoot,
+// ExtraDealerInfo `<key>_bgnum`, a number the page's script compares before it sets any of its pictures). A dealer without one
+// stops the script there: an error, and the pictures of the dealer seen before (or none) left on the page.
+void count_dealer_photos(GameNatives& n) {
+    Database& d = n.db();
+    if (!d.db || d.db->mod_makers().empty()) return;
+    const std::shared_ptr<Module> info = n.rt.vm().lookup("GTmodeProject::DealerRoot::ExtraDealerInfo").as<Module>();
+    if (!info) return; // (not Spec II's, or not loaded)
+    for (const db::ModMakerDef& m : d.db->mod_makers().makers()) {
+        const Value count = Value::integer(s32(d.db->dealer_photos(m.key).size()));
+        if (const std::shared_ptr<script::Variable> v = info->find(m.key + "_bgnum")) v->value = count;
+        else info->define(m.key + "_bgnum", count);
+    }
+}
+
+// Spec II's prize randomizer draws from a list of every car of the disc (PresentData `allcars_carlist`): the mods' cars join it.
+void add_to_prizes(GameNatives& n, const std::shared_ptr<Module>& into) {
+    Database& d = n.db();
+    const std::shared_ptr<script::Variable> data = d.db ? into->find("PresentData") : nullptr;
+    const std::shared_ptr<Module> lists = data ? data->value.as<Module>() : nullptr;
+    const std::shared_ptr<script::Variable> all = lists ? lists->find("allcars_carlist") : nullptr;
+    std::vector<Value>* items = all ? all->value.items() : nullptr;
+    if (!items) return;
+    std::set<std::string> there;
+    for (const Value& v : *items) there.insert(v.to_string());
+    for (const std::string& label : d.db->mod_cars().labels())
+        if (there.insert(label).second) items->push_back(Value::string(label));
+    if (const std::shared_ptr<script::Variable> count = lists->find("allcars_carnum"); count && count->value.kind == Kind::Int)
+        count->value = Value::integer(s32(items->size()));
+}
+
 } // namespace
 
 std::optional<std::pair<float, float>> mod_picture_size(Runtime& rt, const std::string& path) {
@@ -160,6 +192,7 @@ std::optional<std::pair<float, float>> mod_picture_size(Runtime& rt, const std::
     if (!n || !n->db().db) return std::nullopt;
     const std::optional<db::ModPicture> p = n->db().db->mod_picture(path);
     if (!p || p->png.empty() || !p->disc.empty()) return std::nullopt; // (a mod car's picture takes its stand-in's size)
+    if (p->fill_w && p->fill_h) return std::pair{float(p->fill_w), float(p->fill_h)};
     try {
         if (const std::optional<Bytes> file = gt3r::read_host_file(p->png)) {
             const gt3r::PngImage png = gt3r::decode_png(*file, 2048);
@@ -186,9 +219,10 @@ void add_mod_cars_to_lists(GameNatives& n, const std::shared_ptr<Module>& into) 
     for (const auto& [name, page] : {std::pair<const char*, Page>{"NewCarData", Page::New}, {"LegendCarData", Page::Legendary}, {"CarData", Page::All}})
         if (const std::shared_ptr<script::Variable> data = into->find(name))
             if (const std::shared_ptr<Module> lists = data->value.as<Module>()) add_to(n, lists, page);
+    add_to_prizes(n, into);
 }
 
-void add_mod_makers_to_menus(GameNatives& n) { add_mod_makers_to_nations(n); }
+void add_mod_makers_to_menus(GameNatives& n) { add_mod_makers_to_nations(n), count_dealer_photos(n); }
 
 static void garage_without(GameState& s, const std::map<std::string, u64>& gone) {
     for (size_t i = 0; i < s.garage.size(); ++i) {
@@ -224,7 +258,7 @@ static void garage_with(GameState& s, Database& d) {
 // The labels out of the makers' lists of a script file (NewCarData's, CarData's), their counts down; a mod maker's list left
 // empty goes (its dealer leaves its country's page).
 static void remove_from_lists(Database& d, const std::shared_ptr<Module>& into, const std::set<std::string>& gone) {
-    for (const char* name : {"NewCarData", "LegendCarData", "CarData"}) {
+    for (const char* name : {"NewCarData", "LegendCarData", "CarData", "PresentData"}) {
         const std::shared_ptr<script::Variable> data = into->find(name);
         const std::shared_ptr<Module> lists = data ? data->value.as<Module>() : nullptr;
         if (!lists) continue;
@@ -268,6 +302,7 @@ std::vector<std::string> refresh_mod_cars(Runtime& rt) {
         for (const std::weak_ptr<Module>& m : std::vector<std::weak_ptr<Module>>(d.car_lists))
             if (const std::shared_ptr<Module> into = m.lock()) remove_from_lists(d, into, labels);
         garage_without(rt.game(), gone);
+        count_dealer_photos(*n);
         rt.note("mod cars taken out: " + std::to_string(removed.size()));
     }
     std::vector<std::string> added = d.db->add_mod_cars();
@@ -282,6 +317,7 @@ std::vector<std::string> refresh_mod_cars(Runtime& rt) {
     std::vector<std::weak_ptr<Module>> lists = d.car_lists;
     for (const std::weak_ptr<Module>& m : lists)
         if (const std::shared_ptr<Module> into = m.lock()) add_mod_cars_to_lists(*n, into);
+    count_dealer_photos(*n);
     rt.note("mod cars added: " + std::to_string(added.size()));
     return added;
 }

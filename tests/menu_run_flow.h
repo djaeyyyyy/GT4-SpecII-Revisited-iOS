@@ -41,6 +41,7 @@ struct Flow {
             return out;
         };
         config.program = [&d] { return d.read_program(); };
+        config.program_image = [&d] { return d.program_image(); }, config.specii = d.info().specii; // (Spec II's program, as the app reads it)
         // The disc's region and product (the program's zone: its lists of cars, EU_carlist on the European disc), and its own
         // language where the one asked for is not on it (the European disc's GB, the Japanese disc's JP for "US"), as the app's
         // (Prologue's tests keep the region they were written with, but for the Traditional Chinese release's).

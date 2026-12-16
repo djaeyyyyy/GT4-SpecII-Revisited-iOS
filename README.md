@@ -20,7 +20,7 @@ All of it is optional.
 - Saved games are files: several games side by side, saved by themselves, no memory card
   questions; export to and import from PlayStation 2 memory card images; a save editor.
 - Controllers, wheels with force feedback, modern rumble, remappable controls, clutch pedals and H-pattern shifters.
-- Online races in Arcade's Multi-LAN Race, on one network or through session codes; public internet lobbies can be browsed and joined from Online Battle.
+- Online races in Arcade's Multi-LAN Race, on one network or through session codes; public internet lobbies can be browsed and joined from Online Battle. **Online play needs version 0.9.9 or newer**; older versions still play offline.
 - Mods layered over the disc's files, and texture packs.
 - Replay effects and extra views as options.
 
@@ -41,9 +41,15 @@ needs one extra step:
 
 - **Windows** (x64): [`gt4r-specii-windows-x64.zip`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-windows-x64.zip). Unzip it and run `gt4r.exe`. If SmartScreen says
   "Windows protected your PC", choose **More info → Run anyway**.
+- **Windows with a PC VR headset** (x64): [`gt4r-specii-windows-x64-vr.zip`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-windows-x64-vr.zip). New in 0.9.9
+  and not yet tried on a headset ([docs/VR.md](docs/VR.md)).
+- **macOS** (12 or later, Apple silicon): [`gt4r-specii-macos-arm64.zip`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-macos-arm64.zip). Unzip it and open
+  `gt4r.app`; when macOS blocks it, choose **Open Anyway** in **System Settings → Privacy & Security**. New in 0.9.9.
 - **Linux** (x86_64): [`gt4r-specii-linux-x86_64.tar.gz`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-linux-x86_64.tar.gz). Extract it and run `bin/gt4r`. 3D needs a
   Vulkan driver (Mesa's `mesa-vulkan-drivers` on AMD and Intel, or your GPU maker's), or on
   older GPUs OpenGL ES 3.0.
+- **Linux** (arm64, also for Linux VR headsets): [`gt4r-specii-linux-arm64-vr.AppImage`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-linux-arm64-vr.AppImage).
+  Make it executable and run it; without a headset it plays on the screen. New in 0.9.9.
 - **Android** (7.0 or later, arm64 or x86_64, with Vulkan): [`gt4r-specii-android.apk`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-android.apk). Open it on the
   phone or tablet (from the browser's downloads or the Files app) and allow installing apps from
   that source when Android asks. Where Android requires verified developers for apps installed
@@ -55,6 +61,8 @@ needs one extra step:
   that version before installing v0.9.7 or newer. A copy you built yourself is signed with another key: Android won't update it
   with the release's APK, so uninstall it first, which deletes its storage (move the saves out
   through the Files app, "GT4 SpecII Revisited", before).
+- **Meta Quest**: [`gt4r-specii-quest.apk`](https://github.com/sxdot/GT4-SpecII-Revisited/releases/latest/download/gt4r-specii-quest.apk). Install it with `adb install gt4r-specii-quest.apk` or
+  SideQuest ([android/README.md](android/README.md)). New in 0.9.9 and not yet tried on a headset.
 - **iPhone and iPad** (iOS 16 or later): there is no package, because an iOS app has to be signed for the device it
   runs on. Build it on a Mac and install it with Xcode and your own Apple ID; a free account is enough
   ([docs/BUILDING.md](docs/BUILDING.md#ios)). With a free account the installed app stops opening after 7 days:

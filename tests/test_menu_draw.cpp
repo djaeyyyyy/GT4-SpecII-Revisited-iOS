@@ -48,6 +48,7 @@ std::unique_ptr<menu::Runtime> booted(Disc& d) {
     const std::vector<std::string> languages = menu::project_languages(config.list, "boot");
     if (!languages.empty()) config.language = languages[0];
     config.program = [&d] { return d.read_program(); };
+    config.program_image = [&d] { return d.program_image(); }, config.specii = d.info().specii; // (Spec II's program, as the app reads it)
     auto rt = std::make_unique<menu::Runtime>(reader(d), config);
     rt->boot();
     return rt;

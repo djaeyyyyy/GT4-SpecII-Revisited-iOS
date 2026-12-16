@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace gt4r::race {
@@ -46,6 +47,44 @@ RVec turn(const RVec& v, const RVec& k, float angle) {
 float car_heading(const CarState& car) { return std::atan2(car.forward.x, car.forward.z); }
 float car_pitch(const CarState& car) { return std::asin(std::clamp(car.forward.y, -1.0f, 1.0f)); }
 
+std::optional<int> specii_setting(const std::map<std::string, std::variant<gt3r::s32, float, std::string>>& options, std::string_view key) {
+    const auto it = options.find("entrance_addr");
+    const std::string* t = it == options.end() ? nullptr : std::get_if<std::string>(&it->second);
+    if (!t) return std::nullopt;
+    const std::string all = ";" + *t, name = ";" + std::string(key) + "=";
+    const size_t at = all.find(name);
+    if (at == std::string::npos) return std::nullopt;
+    const char* from = all.c_str() + at + name.size();
+    char* end = nullptr;
+    const long v = std::strtol(from, &end, 10);
+    return end == from ? std::nullopt : std::optional<int>(int(v));
+}
+
+SpecIICameras SpecIICameras::from_options(const std::map<std::string, std::variant<gt3r::s32, float, std::string>>& options) {
+    SpecIICameras c;
+    const std::optional<int> kept = specii_setting(options, "c");
+    if (!kept || *kept < 0) return c;
+    const int bits = *kept;
+    c.bonnet = bits & 1, c.interior = bits & 2, c.loose = bits & 4, c.roof = bits & 8;
+    return c;
+}
+
+std::vector<int> DriveCamera::specii_views(const SpecIICameras& c) {
+    std::vector<int> v{kInCar, kChase};
+    if (c.bonnet) v.push_back(kBonnet);
+    if (c.roof) v.push_back(kSpecIIRoof);
+    if (c.interior) v.push_back(kInterior);
+    return v;
+}
+
+int DriveCamera::specii_first_view(const SpecIICameras& c, std::string_view option, int last) {
+    const std::vector<int> views = specii_views(c);
+    const auto has = [&](int v) { return std::find(views.begin(), views.end(), v) != views.end(); };
+    if (last >= 0 && has(last) && DriveCamera::option(last) == option) return last;
+    const int v = of_option(option);
+    return has(v) ? v : views.size() > 2 ? views[2] : kInCar; // (the bonnet view switched off since)
+}
+
 void DriveCamera::reset(const CarState& car) {
     heading_ = car_heading(car), pitch_ = car_pitch(car);
     heading_rate_ = heading_accel_ = pitch_rate_ = 0;
@@ -79,10 +118,20 @@ void DriveCamera::step(const CarState& car, float h) {
     // The chase view's heading follows the car's through a spring of 120 / 15, its pitch through
     // one of 20 / 10. (Prologue's heading: 30 / 10, 0x47E478 and 0x47E480 in SCAJ-20066, stepped at 0x2DACE0.)
     const float e = wrap(car_heading(car) - heading_);
-    const float a = prologue_ ? 30.0f * e - 10.0f * heading_rate_ : 120.0f * e - 15.0f * heading_rate_;
-    heading_rate_ += (heading_accel_ + a) * 0.5f * h;
-    heading_accel_ = a;
-    heading_ = wrap(heading_ + heading_rate_ * h);
+    if (specii_) {
+        // Spec II's (0x2063D8 in SCUS-97436): the spring's numbers by whether the view's heading is turning toward the car's or
+        // away from it, bytes at 0x6635DA that its plugin writes (0x68C234): 120 / 15 and 15 / 15, the loose ones 30 / 10 and
+        // 10 / 15; the rate stepped by the new acceleration alone.
+        const bool away = e * heading_rate_ < 0;
+        const float k = specii_->loose ? (away ? 10.0f : 30.0f) : (away ? 15.0f : 120.0f), d = specii_->loose && !away ? 10.0f : 15.0f;
+        heading_rate_ += (k * e - d * heading_rate_) * h;
+        heading_ = wrap(heading_ + heading_rate_ * h);
+    } else {
+        const float a = prologue_ ? 30.0f * e - 10.0f * heading_rate_ : 120.0f * e - 15.0f * heading_rate_;
+        heading_rate_ += (heading_accel_ + a) * 0.5f * h;
+        heading_accel_ = a;
+        heading_ = wrap(heading_ + heading_rate_ * h);
+    }
     const float ep = wrap(car_pitch(car) - pitch_);
     pitch_rate_ += (20.0f * ep - 10.0f * pitch_rate_) * h;
     pitch_ = wrap(pitch_ + pitch_rate_ * h);

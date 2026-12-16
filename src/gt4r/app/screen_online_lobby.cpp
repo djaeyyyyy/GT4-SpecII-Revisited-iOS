@@ -69,6 +69,8 @@ public:
         limits_.tires = u16(number("allowed_tires", net::kAllTires) & net::kAllTires);
         rules_.tire_wear = number("tire_wear", 0) != 0;
         rules_.boost = std::clamp(number("boost", 0), 0, 2);
+        player_limit_ = std::clamp(number("player_limit", net::kMaxLobbyPlayers), 2, net::kMaxLobbyPlayers);
+        cpu_count_ = std::clamp(number("cpu_count", 0), 0, gt3r::net::kMaxCpuCars);
         choice_.label = cfg.get("online", "car").value_or(cars_ && !cars_->cars().empty() ? cars_->cars().front().label : std::string());
         choice_.paint = u8(std::clamp(number("paint", 0), 0, 127));
         choice_.automatic = cfg.get("online", "gearbox").value_or("at") != "mt";
@@ -76,6 +78,14 @@ public:
         choice_.tire = std::clamp(number("tire", -1), -1, net::kTireKinds - 1);
         menu::driving_aids(rt.game(), choice_);
         if (cars_ && !cars_->find(choice_.label) && !cars_->cars().empty()) choice_.label = cars_->cars().front().label, choice_.paint = 0, choice_.tire = -1;
+        cpu_choices_.reserve(size_t(gt3r::net::kMaxCpuCars));
+        for (int i = 0; i < gt3r::net::kMaxCpuCars; ++i) {
+            net::CarChoice cpu;
+            cpu.label = cfg.get("online", "cpu_car_" + std::to_string(i + 1)).value_or(choice_.label);
+            cpu.paint = u8(std::clamp(number(("cpu_paint_" + std::to_string(i + 1)).c_str(), 0), 0, 127));
+            if (!cars_ || !cars_->find(cpu.label)) cpu.label = choice_.label, cpu.paint = 0;
+            cpu_choices_.push_back(std::move(cpu));
+        }
         search_.search(loopback_only());
         refresh_directory();
         if (!available_) status("This disc has no online races", true);
@@ -104,7 +114,8 @@ public:
         const rv::Session& s = net::lobby().session();
         t.details = "Online battle";
         t.state = page() == kPageStart || !s.joined() ? "Finding a lobby" : s.is_host() ? "Hosting" : "Waiting for the race";
-        if (page() != kPageStart && s.joined()) t.party_size = int(s.players().size()), t.party_max = net::kMaxLobbyPlayers;
+        if (page() != kPageStart && s.joined())
+            t.party_size = int(s.players().size()), t.party_max = s.is_host() ? player_limit_ : net::lobby().host_member().player_limit;
         return true;
     }
     gt3r::TouchLayout touch_layout() const override { return keyboard_open() ? gt3r::TouchLayout::None : gt3r::TouchLayout::Menu; }
@@ -120,10 +131,10 @@ public:
 
 private:
     struct Page {
-        enum : int { Courses = kFirstSidePage, CarRules, Tires, InternetLobbies };
+        enum : int { Courses = kFirstSidePage, CarRules, Tires, InternetLobbies, CpuCars };
     };
     // Our rows of the lobby page.
-    enum Row { kWear, kBoost, kCarRules, kAllowedTires, kCar, kColor, kTires, kGearbox, kAsm, kTcs };
+    enum Row { kWear, kBoost, kPlayerLimit, kCpuCars, kCarRules, kAllowedTires, kCar, kColor, kTires, kGearbox, kAsm, kTcs };
     // The car rules' page.
     enum RulesRow { kRPower, kRGarage, kRAnyCar, kRBack, kRRows };
     // The allowed tires' page: a row per kind, then these.
@@ -188,6 +199,7 @@ private:
         refresh_directory();
         open_page(Page::InternetLobbies);
     }
+    bool page_without_session() const override { return page() == Page::InternetLobbies; }
     std::string default_name() const override { return net::online_name(std::nullopt); }
     void clean_name(std::string& name) const override { name = net::online_name(name); }
     std::string join_address(const std::string& address) const override {
@@ -241,6 +253,11 @@ private:
         net::relay_directory().poll();
         // The local network's lobbies are found while the host's is open.
         net::Lobby& l = net::lobby();
+        if (l.host() && cpu_count_ > cpu_limit()) {
+            cpu_count_ = cpu_limit();
+            settings_changed();
+            remember();
+        }
         const bool answers = l.host() && !l.session().via_server();
         if (answers && !discovery_.open()) discovery_.host(loopback_only());
         if (!answers && discovery_.open()) discovery_.close();
@@ -248,7 +265,7 @@ private:
             net::Discovery::Answer a;
             a.port = l.session().port(), a.name = l.name(0);
             a.disc = net::online_disc(app_.disc()->info()).value_or(rv::OnlineDisc{}).id;
-            a.players = l.count(), a.limit = net::kMaxLobbyPlayers, a.open = l.session().in_lobby();
+            a.players = l.count(), a.limit = l.host_member().player_limit, a.open = l.session().in_lobby();
             discovery_.poll(a);
         }
         publish_directory();
@@ -284,6 +301,14 @@ private:
     }
     void settings_changed() override {
         rules_.laps = laps_, rules_.ghost_ping_ms = ghost_ms_;
+        net::Lobby& l = net::lobby();
+        if (l.host()) {
+            cpu_count_ = std::min(cpu_count_, cpu_limit());
+            std::vector<net::CarChoice> lineup(cpu_choices_.begin(), cpu_choices_.begin() + std::min(cpu_count_, int(cpu_choices_.size())));
+            if (l.digest_car)
+                for (net::CarChoice& cpu : lineup) cpu.digest = l.digest_car(cpu);
+            l.set_cpu_cars(std::move(lineup));
+        }
         announce();
     }
     std::string shown_course() const override { return net::lobby().host_member().course; }
@@ -292,7 +317,7 @@ private:
         return u16(net::lobby().host() ? ghost_ms_ : net::lobby().host_member().rules.ghost_ping_ms);
     }
 
-    Layout lobby_layout() const override { return {{}, {kWear, kBoost, kCarRules, kAllowedTires}, {kCar, kColor, kTires, kGearbox, kAsm, kTcs}}; }
+    Layout lobby_layout() const override { return {{kCpuCars}, {kWear, kBoost, kPlayerLimit, kCarRules, kAllowedTires}, {kCar, kColor, kTires, kGearbox, kAsm, kTcs}}; }
 
     gt3r::LobbyRow lobby_row(int id) override {
         net::Lobby& l = net::lobby();
@@ -305,6 +330,21 @@ private:
         case kBoost:
             r = gt3r::lobby_row_of(kBoost, "Boost", kBoostNames[std::clamp(rules.boost, 0, 2)], host, host);
             break;
+        case kPlayerLimit: {
+            const int limit = host ? player_limit_ : l.host_member().player_limit;
+            r = gt3r::lobby_row_of(kPlayerLimit, "Player limit", std::to_string(limit) + " players", host, host,
+                                   host ? "Maximum human players, including you" : "Set by the host");
+            break;
+        }
+        case kCpuCars: {
+            const int count = host ? cpu_count_ : int(l.session().settings().cpu.size());
+            const int limit = host ? cpu_limit() : count;
+            r = gt3r::lobby_row_of(kCpuCars, host ? "CPU cars" : "CPU lineup",
+                                   std::to_string(count) + " / " + std::to_string(std::max(count, limit)), true, host && limit > 0,
+                                   host ? "{Left/Right}: set count   {Cross}: choose CPU cars" : "{Cross}: view the host's CPU lineup");
+            r.opens = true;
+            break;
+        }
         case kCarRules:
             r = gt3r::lobby_row_of(kCarRules, "Car rules", limits_text(host ? limits_ : l.host_member().limits), true, false,
                                    host ? "{Cross}: edit car rules" : "{Cross}: view car rules");
@@ -372,6 +412,25 @@ private:
             if (!host || !h) return;
             rules_.boost = std::clamp(rules_.boost + (h > 0 ? 1 : -1), 0, 2);
             settings_changed();
+            break;
+        case kPlayerLimit: {
+            if (!host || !h) return;
+            static constexpr int limits[] = {2, 4, 6, 8, 10, 12, 14, 16};
+            constexpr int count = int(sizeof(limits) / sizeof(limits[0]));
+            const int* at = std::find(limits, limits + count, player_limit_);
+            int i = at == limits + count ? count - 1 : int(at - limits);
+            i = (i + (h > 0 ? 1 : count - 1)) % count;
+            player_limit_ = limits[i];
+            settings_changed();
+            remember();
+            break;
+        }
+        case kCpuCars:
+            if (cross) { cpu_sel_ = 0; open_page(Page::CpuCars); return; }
+            if (!host || !h) return;
+            cpu_count_ = std::clamp(cpu_count_ + (h > 0 ? 1 : -1), 0, cpu_limit());
+            settings_changed();
+            remember();
             break;
         case kCarRules:
             if (!cross) return;
@@ -517,12 +576,14 @@ private:
         if (page() == Page::Courses) update_courses(m);
         else if (page() == Page::Tires) update_tires(m);
         else if (page() == Page::InternetLobbies) update_internet_lobbies(m);
+        else if (page() == Page::CpuCars) update_cpu_cars(m);
         else update_rules(m);
     }
     void side_page_render(Ui& ui) override {
         if (page() == Page::Courses) render_courses(ui);
         else if (page() == Page::Tires) render_tires(ui);
         else if (page() == Page::InternetLobbies) render_internet_lobbies(ui);
+        else if (page() == Page::CpuCars) render_cpu_cars(ui);
         else render_rules(ui);
     }
 
@@ -631,6 +692,88 @@ private:
         }
         gt3r::footer_actions(ui, "{Up/Down}: choose   {Cross}: join or refresh", {{"{Triangle}: back", 0}}, hits_, kHitFooter,
                              pointer_);
+    }
+
+    void update_cpu_cars(MenuInput& m) {
+        net::Lobby& l = net::lobby();
+        const int count = l.host() ? cpu_count_ : int(l.session().settings().cpu.size());
+        const int back_row = count;
+        const int rows = count + 1;
+        cpu_sel_ = std::clamp(cpu_sel_, 0, rows - 1);
+        float scroll = float(cpu_top_) * kListH;
+        const float before = scroll;
+        bool back = false;
+        row_pointer(cpu_sel_, [&](int row, int, bool cross) {
+            if (row < 0 || row == back_row) { back_to_lobby(kCpuCars); return false; }
+            if (cross && l.host()) open_cpu_car_picker(row);
+            return page() == Page::CpuCars;
+        }, rows, &back, &scroll, nullptr, 3 * kListH);
+        if (page() != Page::CpuCars) return;
+        if (scroll != before) cpu_top_ = std::clamp(int(scroll / kListH + 0.5f), 0, std::max(0, rows - kCourseRows));
+        int step = m.vertical();
+        if (m.pressed(PadButton::L1)) step = -10;
+        if (m.pressed(PadButton::R1)) step = 10;
+        if (step) cpu_sel_ = std::clamp(cpu_sel_ + step, 0, rows - 1);
+        if (cpu_sel_ < cpu_top_) cpu_top_ = cpu_sel_;
+        if (cpu_sel_ >= cpu_top_ + kCourseRows) cpu_top_ = cpu_sel_ - kCourseRows + 1;
+        if (back || m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle)) return back_to_lobby(kCpuCars);
+        if (m.pressed(PadButton::Cross)) {
+            if (cpu_sel_ == back_row) return back_to_lobby(kCpuCars);
+            if (l.host()) open_cpu_car_picker(cpu_sel_);
+        }
+    }
+
+    void render_cpu_cars(Ui& ui) {
+        net::Lobby& l = net::lobby();
+        const bool host = l.host();
+        const int count = host ? cpu_count_ : int(l.session().settings().cpu.size());
+        ui.fill(0, 20, Ui::kWidth, Ui::kHeight - 36, colors::kBackground);
+        themed_header(ui, "CPU CARS", std::to_string(count) + " CPU cars", kBlue);
+        for (int i = cpu_top_; i < count && i < cpu_top_ + kCourseRows; ++i) {
+            std::string car;
+            if (host && size_t(i) < cpu_choices_.size()) car = cars_ ? cars_->name(cpu_choices_[size_t(i)].label) : cpu_choices_[size_t(i)].label;
+            else if (const Bytes* data = l.session().car_info(u8(gt3r::net::kCpuId + i)))
+                if (const std::optional<net::Member> member = net::decode_member(*data); member && member->choice)
+                    car = cars_ ? cars_->name(member->choice->label) : member->choice->label;
+            draw_row(ui, i, kListY + float(i - cpu_top_) * kListH, i == cpu_sel_, "CPU car " + std::to_string(i + 1),
+                     car.empty() ? "Loading..." : car, host, false, 400, 620, 0, host ? "{Cross}: choose a car" : "", colors::kDim, 20, {&kBlue});
+        }
+        if (count > kCourseRows)
+            ui.text_right(Ui::kWidth - 24, kListY + float(kCourseRows) * kListH + 8,
+                          std::to_string(cpu_top_ + 1) + "-" + std::to_string(std::min(count, cpu_top_ + kCourseRows)) + " of " + std::to_string(count), colors::kDim);
+        const int back_y = std::min(kCourseRows, count - cpu_top_);
+        if (count - cpu_top_ < kCourseRows)
+            draw_row(ui, count, kListY + float(back_y) * kListH + 4, count == cpu_sel_, "Back to lobby", "", true, false,
+                 400, 620, 0, {}, colors::kDim, 20, {&kBlue});
+        gt3r::footer_actions(ui, host ? "{Up/Down}: choose   {Cross}: change CPU car" : "{Up/Down}: view the lineup",
+                             {{"{Triangle}: back to lobby", 0}}, hits_, kHitFooter, pointer_);
+    }
+
+    void open_cpu_car_picker(int i) {
+        if (!cars_ || i < 0 || i >= cpu_count_ || size_t(i) >= cpu_choices_.size()) return;
+        CarPickerOptions options;
+        options.title = "ONLINE BATTLE: CPU CAR " + std::to_string(i + 1);
+        options.now = {cpu_choices_[size_t(i)].label, cpu_choices_[size_t(i)].paint};
+        options.keep_open = [](App&) {
+            net::Lobby& l = net::lobby();
+            l.poll();
+            return !l.closed() && l.active() && l.session().in_lobby();
+        };
+        app_.push(make_car_picker(app_, cars_, options, [this, i](const PickedCar& picked) {
+            net::CarChoice& choice = cpu_choices_[size_t(i)];
+            choice = net::CarChoice{};
+            choice.label = picked.label;
+            choice.paint = u8(std::clamp(picked.paint, 0, 127));
+            if (net::lobby().digest_car) choice.digest = net::lobby().digest_car(choice);
+            settings_changed();
+            remember();
+        }));
+    }
+
+    int cpu_limit() const {
+        const net::Lobby& l = net::lobby();
+        if (!l.host()) return int(l.session().settings().cpu.size());
+        return std::clamp(gt3r::net::kMaxRaceCars - player_limit_, 0, gt3r::net::kMaxCpuCars);
     }
 
     static constexpr int kCourseRows = 16;
@@ -802,11 +945,45 @@ private:
         cfg.set("online", "allowed_tires", std::to_string(limits_.tires));
         cfg.set("online", "tire_wear", rules_.tire_wear ? "1" : "0");
         cfg.set("online", "boost", std::to_string(rules_.boost));
+        cfg.set("online", "player_limit", std::to_string(player_limit_));
+        cfg.set("online", "cpu_count", std::to_string(cpu_count_));
+        for (size_t i = 0; i < cpu_choices_.size(); ++i) {
+            cfg.set("online", "cpu_car_" + std::to_string(i + 1), cpu_choices_[i].label);
+            cfg.set("online", "cpu_paint_" + std::to_string(i + 1), std::to_string(cpu_choices_[i].paint));
+        }
         if (!choice_.garage) cfg.set("online", "car", choice_.label), cfg.set("online", "paint", std::to_string(choice_.paint));
         if (!choice_.garage) cfg.set("online", "tire", std::to_string(choice_.tire));
         cfg.set("online", "gearbox", choice_.automatic ? "at" : "mt");
         cfg.set("online", "asm", choice_.asm_on ? "1" : "0");
         cfg.set("online", "tcs", choice_.tcs_on ? "1" : "0");
+    }
+
+    std::string roster_extra_title() const override {
+        const size_t count = net::lobby().session().settings().cpu.size();
+        return count ? " + " + std::to_string(count) + (count == 1 ? " CPU" : " CPU cars") : "";
+    }
+    int roster_extra_count() const override { return int(net::lobby().session().settings().cpu.size()); }
+    std::vector<gt3r::RosterExtra> roster_extras(int first, int end) override {
+        std::vector<gt3r::RosterExtra> out;
+        net::Lobby& l = net::lobby();
+        const int count = int(l.session().settings().cpu.size());
+        for (int i = std::max(0, first); i < std::min(end, count); ++i) {
+            gt3r::RosterExtra row;
+            row.name = "CPU " + std::to_string(i + 1), row.status = "CPU";
+            std::optional<net::CarChoice> choice;
+            if (l.host() && size_t(i) < cpu_choices_.size()) choice = cpu_choices_[size_t(i)];
+            else if (const Bytes* info = l.session().car_info(u8(gt3r::net::kCpuId + i)))
+                if (const std::optional<net::Member> member = net::decode_member(*info); member) choice = member->choice;
+            if (choice) {
+                row.car = cars_ ? cars_->name(choice->label) : choice->label;
+                if (const auto* paints = paints_of(choice->label); paints && choice->paint < paints->size()) {
+                    const auto& rgb = (*paints)[choice->paint].rgb;
+                    row.rgb = u32(rgb[0]) | u32(rgb[1]) << 8 | u32(rgb[2]) << 16;
+                }
+            }
+            out.push_back(std::move(row));
+        }
+        return out;
     }
 
     // ---- Our car.
@@ -882,7 +1059,7 @@ private:
         const int sequence = ready_ || starting_ ? 8 : 2;
         l.change([&](net::Member& m) {
             m.choice = c, m.sequence = sequence;
-            if (host) m.rules = rules_, m.limits = limits_, m.course = course_label();
+            if (host) m.rules = rules_, m.limits = limits_, m.course = course_label(), m.player_limit = player_limit_;
         });
         publish_directory();
     }
@@ -908,7 +1085,7 @@ private:
             if (course.label == listing.track || course.label == "_" + listing.track) { listing.track_name = course.name; break; }
         for (int i = 0; i < l.count(); ++i)
             if (!l.name(i).empty()) listing.players.push_back(l.name(i));
-        listing.player_limit = net::kMaxLobbyPlayers;
+        listing.player_limit = l.host_member().player_limit;
         listing.racing = l.racing();
         net::relay_directory().publish(std::move(listing));
         directory_published_ = true;
@@ -1042,7 +1219,10 @@ private:
     std::string directory_join_;
     float power_factor_ = 1;
     std::string power_name_ = "PS";
-    int course_top_ = 0, course_pick_ = 0, rules_sel_ = 0, tires_sel_ = 0;
+    int player_limit_ = net::kMaxLobbyPlayers;
+    std::vector<net::CarChoice> cpu_choices_;
+    int cpu_count_ = 0, cpu_sel_ = 0;
+    int course_top_ = 0, course_pick_ = 0, cpu_top_ = 0, rules_sel_ = 0, tires_sel_ = 0;
 };
 
 } // namespace

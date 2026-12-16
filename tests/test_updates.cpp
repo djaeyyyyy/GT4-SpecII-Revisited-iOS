@@ -99,16 +99,16 @@ TEST(updates_query_names_the_game) {
 }
 
 TEST(updates_release_assets) {
-    CHECK(net::release_asset(rv::RvPlatform::MacOS, true).empty());
+    CHECK(net::release_asset(rv::RvPlatform::MacOS, true) == "gt4r-specii-macos-arm64.zip");
     CHECK(net::release_asset(rv::RvPlatform::Windows, false) == "gt4r-specii-windows-x64.zip");
     CHECK(net::release_asset(rv::RvPlatform::Linux, false) == "gt4r-specii-linux-x86_64.tar.gz");
     CHECK(net::release_asset(rv::RvPlatform::Android, true) == "gt4r-specii-android.apk" && net::release_asset(rv::RvPlatform::Android, false) == "gt4r-specii-android.apk");
     CHECK(net::release_asset(rv::RvPlatform::MacOS, false).empty() && net::release_asset(rv::RvPlatform::Other, true).empty());
-    // SpecII publishes phone and desktop packages, not separate VR builds.
-    CHECK(net::release_asset(rv::RvPlatform::Windows, false, true).empty());
-    CHECK(net::release_asset(rv::RvPlatform::Android, true, true).empty() && net::release_asset(rv::RvPlatform::Android, false, true).empty());
+    // The VR builds update from their own packages.
+    CHECK(net::release_asset(rv::RvPlatform::Windows, false, true) == "gt4r-specii-windows-x64-vr.zip");
+    CHECK(net::release_asset(rv::RvPlatform::Android, true, true) == "gt4r-specii-quest.apk" && net::release_asset(rv::RvPlatform::Android, false, true).empty());
     CHECK(net::release_asset(rv::RvPlatform::MacOS, true, true).empty() && net::release_asset(rv::RvPlatform::Linux, false, true).empty());
-    CHECK(net::release_asset(rv::RvPlatform::Linux, true, true).empty() && net::release_asset(rv::RvPlatform::Linux, true).empty());
+    CHECK(net::release_asset(rv::RvPlatform::Linux, true, true) == "gt4r-specii-linux-arm64-vr.AppImage" && net::release_asset(rv::RvPlatform::Linux, true) == "gt4r-specii-linux-arm64-vr.AppImage");
     // The page and the download from a relay's URL (the engine's rule).
     const rv::UpdateLinks l = rv::update_links("https://github.com/o/r/releases/latest/download/{asset}", net::release_asset(rv::RvPlatform::Windows, false));
     CHECK(l.download == "https://github.com/o/r/releases/latest/download/gt4r-specii-windows-x64.zip" && l.notes == "https://github.com/o/r/releases/latest");

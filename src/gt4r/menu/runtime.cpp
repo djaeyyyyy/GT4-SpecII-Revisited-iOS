@@ -140,12 +140,14 @@ Runtime::~Runtime() {
 void Runtime::save_options() {
     if (config_.data_dir.empty()) return;
     const std::string file = config_.data_dir + "/gt4r-options.txt";
-    if (!host::write_text(file, game_->options_text())) note("the options could not be kept in " + file);
+    options_kept_ = game_->options_text();
+    if (!host::write_text(file, options_kept_)) note("the options could not be kept in " + file);
 }
 
 void Runtime::load_options() {
     if (config_.data_dir.empty()) return;
     if (const std::optional<std::string> t = host::read_text(config_.data_dir + "/gt4r-options.txt")) game_->options_from_text(*t);
+    options_kept_ = game_->options_text();
 }
 
 void Runtime::note(std::string line) {
@@ -974,7 +976,7 @@ void Runtime::step_frame_objects() {
     step_page_music();
     for (const auto& page : pages_) {
         if (!held) step_widgets(*this, *page);
-        pack_page(*page);
+        pack_page(*page, config_.specii);
     }
 }
 
@@ -986,6 +988,9 @@ void Runtime::update() {
     pump();
     if (autosave_due_ && running_.empty() && events_.empty()) {
         autosave_due_ = false;
+        // (A script may set an option with no apply or save of it: Spec II's settings page, whose choices would be lost if
+        // the game were closed from the map after it.)
+        if (!config_.data_dir.empty() && game_->options_text() != options_kept_) save_options();
         if (!config_.console_card) autosave(*this);
     } else if (!warmed_ && running_.empty() && events_.empty()) {
         warmed_ = warm_while_idle(*this);

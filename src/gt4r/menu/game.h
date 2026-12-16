@@ -274,6 +274,7 @@ struct GameState {
     // The options as text lines ("name = value"), and back; unknown names are kept.
     std::string options_text() const;
     void options_from_text(const std::string& text);
+    void mend_specii_options();
 
     // Gran Turismo mode: the program's Status object as it is saved (docs/formats/save.md).
     s64 money = 0; // a new game's 10,000 are the scripts'

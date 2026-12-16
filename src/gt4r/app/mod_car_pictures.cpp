@@ -36,6 +36,20 @@ gt3r::Tex1::Image resized(const gt3r::PngImage& from, u32 w, u32 h) {
     return out;
 }
 
+// The middle of `from` of the shape w x h.
+gt3r::PngImage middle(const gt3r::PngImage& from, u32 w, u32 h) {
+    gt3r::PngImage out;
+    out.width = std::max(1u, std::min(from.width, u32(u64(from.height) * w / h)));
+    out.height = std::max(1u, std::min(from.height, u32(u64(from.width) * h / w)));
+    const u32 left = (from.width - out.width) / 2, top = (from.height - out.height) / 2;
+    out.rgba.reserve(size_t(out.width) * out.height);
+    for (u32 y = 0; y < out.height; ++y) {
+        const auto row = from.rgba.begin() + ptrdiff_t(size_t(top + y) * from.width + left);
+        out.rgba.insert(out.rgba.end(), row, row + ptrdiff_t(out.width));
+    }
+    return out;
+}
+
 } // namespace
 
 std::optional<gt3r::Tex1::Image> mod_car_picture(App& app, const std::string& path,
@@ -52,6 +66,10 @@ std::optional<gt3r::Tex1::Image> mod_car_picture(App& app, const std::string& pa
             const std::optional<Bytes> file = gt3r::read_host_file(p->png);
             if (!file) throw FormatError("not read");
             const gt3r::PngImage png = gt3r::decode_png(*file, 2048);
+            if (png.width && png.height && p->fill_w && p->fill_h) {
+                const gt3r::PngImage part = middle(png, p->fill_w, p->fill_h);
+                return resized(part, part.width, part.height); // (the page stretches it to its frame)
+            }
             if (png.width && png.height)
                 return stand_in ? resized(png, stand_in->width, stand_in->height) : resized(png, png.width, png.height);
         } catch (const std::exception& e) {

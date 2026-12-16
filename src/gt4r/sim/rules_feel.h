@@ -48,6 +48,7 @@ struct FeelTables {
     // damping.
     std::array<F, 4> sway_pitch{}, sway_roll{};
     std::array<F, 32> cue{}; // 0x843630 ..
+    bool specii = false;     // the engine sound's levels by Spec II's rule (engine_sound)
     // 0x6202BA .. 0x6202C0: the hits' record for the in-car view (view_jolt): on, the speeds' bytes (km/h).
     std::array<u8, 7> jolt_bytes{};
 };

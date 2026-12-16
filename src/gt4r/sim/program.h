@@ -39,6 +39,7 @@ public:
     const std::string& issue() const { return issue_; }
     // Our tables served (a disc's Gran Turismo 4 program), not the image's bytes.
     bool ours() const { return ours_; }
+    bool specii() const { return specii_; } // Spec II's program (its own rules where they are ported)
     // Prologue's tables served (a Prologue disc's program, program_tables_prologue.h), not the image's bytes.
     bool prologue_values() const { return prologue_; }
     // The disc's program against our tables (empty rows for an image or Prologue's).
@@ -77,7 +78,7 @@ private:
     std::shared_ptr<const gt3r::CoreImage> core_; // (shared: every Program of a disc holds the one image)
     std::shared_ptr<const TableCheck> check_;     // (shared likewise: made once per image)
     u32 base_ = 0;
-    bool known_ = false, ours_ = false, release_known_ = false, prologue_ = false;
+    bool known_ = false, ours_ = false, release_known_ = false, prologue_ = false, specii_ = false;
     bool scaj20066_ = false; // Prologue's Traditional Chinese build: a read outside our tables is at its own place
     Release release_ = Release::Us;
     std::string issue_ = "no program";

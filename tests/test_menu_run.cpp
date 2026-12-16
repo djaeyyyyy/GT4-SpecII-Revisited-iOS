@@ -351,6 +351,15 @@ TEST(menu_game_state) {
     h.options_from_text(g.options_text());
     CHECK(h.option_int("race_laps") == 5 && h.option_text("netconf") == "a \"b\"" && std::get<float>(h.options["some_ratio"]) == 0.25f);
     CHECK(h.option_text("game_zone") == "US"); // the zone by its name (0 UNDEF, 1 JP, 2 US, ...)
+    // Spec II's settings text: kept as it is, its "not set yet" (-1: every randomizer on) and what is missing as a new game's.
+    const auto kept = [&](const char* t) {
+        h.options_from_text("entrance_addr = \"" + std::string(t) + "\"");
+        return h.option_text("entrance_addr");
+    };
+    const std::string fresh = "r=0;o=-1;u=-1;t=-1;as=-1;so=1;vm=1;c=8;g=-1;tm=2";
+    CHECK(kept("r=3;o=0;u=1;t=5;as=-1;so=0;vm=1;c=12;g=0;tm=3") == "r=3;o=0;u=1;t=5;as=-1;so=0;vm=1;c=12;g=0;tm=3");
+    CHECK(kept("r=-1;o=-1;u=-1;t=-1;as=-1;so=-1;vm=-1;c=8;g=-1;tm=2") == fresh && kept("r=-4;c=8") == fresh);
+    CHECK(kept("gt4-pubeta.muis.pdonline.scea.com") == fresh && kept("") == fresh);
 
     menu::RuntimeConfig config;
     config.console_card = true;
@@ -1565,12 +1574,61 @@ TEST(disc_menu_car_settings) {
     CHECK(std::memcmp(rec.active(), rec.sheet(1), menu::CarRecord::kSheet) == 0 && f.clean());
 }
 
+// GT4 Online's boxes (Spec II's pages): Photo Lab's tabs, plain composites the script marks with `packing` and adds to a column,
+// keep their size and stand one under the other; a script can then move one; a filling text takes the room inside the pads.
+TEST(menu_packing_online) {
+    const menu::Widget layout = menu::parse_layout(std::string_view(R"(RootWindow {
+        name string {"Page"}
+        children [2] {
+            VBox { name string {"Tabs"} geometry rectangle {0 67 112 376} }
+            FBox {
+                name string {"Message"}
+                geometry rectangle {0 20 320 82}
+                children [2] {
+                    Composite { name string {"Foot"} packable digit {1} pack_side digit {3} geometry rectangle {0 0 100 20} }
+                    Composite { name string {"Text"} packable digit {1} pack_type_x digit {4} pack_type_y digit {4} geometry rectangle {0 0 50 10} }
+                }
+                inner_pad_left digit {10}
+                inner_pad_right digit {10}
+                inner_pad_top digit {16}
+                inner_pad_bottom digit {6}
+            }
+        }
+    })"));
+    const std::shared_ptr<menu::LiveWidget> page = menu::LiveWidget::build(layout, nullptr);
+    const std::shared_ptr<menu::LiveWidget> tabs = page->child("Tabs");
+    const menu::Widget tab = menu::parse_layout(std::string_view(R"(Composite { name string {"Tab"} geometry rectangle {0 0 112 80} })"));
+    for (int i = 0; i < 3; ++i) {
+        const std::shared_ptr<menu::LiveWidget> w = menu::LiveWidget::build(tab, nullptr);
+        w->set("packing", script::Value::integer(1));
+        tabs->append(w);
+    }
+    const auto at = [](const menu::LiveWidget& w, float x, float y, float wide, float high) {
+        const std::optional<menu::Rect> r = w.data.rect("geometry");
+        return r && std::fabs(r->x - x) < 0.01f && std::fabs(r->y - y) < 0.01f && std::fabs(r->w - wide) < 0.01f && std::fabs(r->h - high) < 0.01f;
+    };
+    for (int picture = 0; picture < 2; ++picture) menu::pack_page(*page, true);
+    CHECK(at(*tabs, 0, 67, 112, 376));
+    for (int i = 0; i < 3; ++i) CHECK(at(*tabs->children[size_t(i)], 0, 80.0f * float(i), 112, 80));
+    CHECK(at(*page->child("Message")->child("Foot"), 10, 56, 100, 20));
+    CHECK(at(*page->child("Message")->child("Text"), 10, 16, 300, 40));
+    tabs->children[1]->set("x", script::Value::integer(5));
+    menu::pack_page(*page, true);
+    CHECK(at(*tabs->children[1], 5, 80, 112, 80));
+    tabs->children[0]->set("visible", script::Value::integer(0));
+    menu::pack_page(*page, true);
+    CHECK(at(*tabs->children[1], 0, 0, 112, 80) && at(*tabs->children[2], 0, 80, 112, 80));
+}
+
 // The boxes' packing reproduces the rectangles the layouts were saved with: the program packs
 // every picture, so a page packed at once is as its file has it (lines, free boxes, grids).
 TEST(disc_menu_packing_keeps_the_layouts) {
     Disc* disc = gt4_disc();
     if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
-    for (const char* project : {"gtmode", "setting", "cursor", "quick-event"}) {
+    const bool online = disc->info().specii; // (its other pages' files have rows the script hides, and pop-ups where their owners put them)
+    const std::vector<const char*> projects =
+        online ? std::vector<const char*>{"labomode", "cursor", "message", "logger", "network", "photo_shoot", "quick-online"} : std::vector<const char*>{"gtmode", "setting", "cursor", "quick-event"};
+    for (const char* project : projects) {
         const gt3r::Volume::Entry* e = disc->volume().find(std::string("projects/") + project + "/" + project + ".mproject");
         CHECK(e != nullptr);
         if (!e) continue;
@@ -1578,7 +1636,7 @@ TEST(disc_menu_packing_keeps_the_layouts) {
         int widgets = 0, moved = 0;
         for (const menu::Widget& page : layout.children()) {
             const std::shared_ptr<menu::LiveWidget> live = menu::LiveWidget::build(page, nullptr);
-            menu::pack_page(*live);
+            menu::pack_page(*live, online);
             std::function<void(const menu::LiveWidget&, const menu::Widget&)> compare = [&](const menu::LiveWidget& w, const menu::Widget& file) {
                 ++widgets;
                 const std::optional<menu::Rect> a = w.data.rect("geometry"), b = file.rect("geometry");

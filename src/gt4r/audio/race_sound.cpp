@@ -38,6 +38,13 @@ RaceSoundOptions race_sound_options(const std::map<std::string, std::variant<s32
     if (const auto it = options.find("sound_type"); it != options.end())
         if (const std::string* t = std::get_if<std::string>(&it->second))
             o.mode = *t == "MONOPHONIC" ? OutputMode::Mono : *t == "PROLOGIC2" ? OutputMode::Surround : OutputMode::Stereo;
+    // Spec II keeps its own settings as a text in a spare option: "r=0;o=-1;...;tm=2", tm the Transmission volume.
+    if (const auto it = options.find("entrance_addr"); it != options.end())
+        if (const std::string* t = std::get_if<std::string>(&it->second)) {
+            const std::string all = ";" + *t;
+            if (const size_t at = all.find(";tm="); at != std::string::npos && at + 4 < all.size() && all[at + 4] >= '0' && all[at + 4] <= '3')
+                o.whine_volume = all[at + 4] - '0';
+        }
     return o;
 }
 
@@ -83,14 +90,9 @@ RaceMusic race_music(const std::string& sequence, const std::string& label, bool
 bool racing_music(RaceMusic kind) { return kind != RaceMusic::License && kind != RaceMusic::Coffee; }
 
 RaceSound::RaceSound(gt3r::Vfs& vfs, gt3r::VoiceMixer& mixer, SoundDriver& driver, std::shared_ptr<SoundLibrary> library,
-                     const RaceSoundTables& tables, StreamPlayer music, bool specii_audio)
-    : vfs_(vfs), mixer_(mixer), driver_(driver), library_(std::move(library)), music_(std::move(music)), mix_(std::make_shared<RaceMix>()),
-      specii_audio_(specii_audio) {
+                     const RaceSoundTables& tables, StreamPlayer music)
+    : vfs_(vfs), mixer_(mixer), driver_(driver), library_(std::move(library)), music_(std::move(music)), mix_(std::make_shared<RaceMix>()) {
     mix_->tables = tables;
-    if (specii_audio_ && sound_log())
-        LOG_INFO("SpecII race sound tables: gains=%d mics=%d params=%d afterfire=%d engine_level=%.3f exhaust_level=%.3f", int(tables.found_gains),
-                 int(tables.found_mics), int(tables.found_params), int(tables.found_afterfire), double(tables.params.engine_level),
-                 double(tables.params.exhaust_level));
     reverb_before_ = mixer_.reverb_depth();
     fade(1.0f, kFadeIn);
     set_options(options_);
@@ -126,8 +128,6 @@ bool RaceSound::add_car(db::SpecDb& db, const std::string& label, const sim::Equ
 bool RaceSound::add_car(const std::string& label, const CarSoundFiles& files) {
     auto s = std::make_unique<CarSound>(vfs_, mixer_, &driver_, library_);
     s->set_mix(mix_);
-    s->set_specii_audio(specii_audio_);
-    s->set_diagnostic_label(label);
     s->share_banks(banks_);
     const bool ok = s->load(files);
     if (!ok) LOG_WARN("Race sound: no engine sound for %s", label.c_str());
@@ -139,7 +139,6 @@ bool RaceSound::add_car(const std::string& label, const CarSoundFiles& files) {
 bool RaceSound::add_car(int sound_id, int variant) {
     auto s = std::make_unique<CarSound>(vfs_, mixer_, &driver_, library_);
     s->set_mix(mix_);
-    s->set_specii_audio(specii_audio_);
     s->share_banks(banks_);
     const bool ok = s->load(sound_id, variant);
     cars_.push_back(std::move(s));
@@ -165,8 +164,7 @@ void RaceSound::set_course(ByteSpan crss, std::shared_ptr<const course::Runway> 
 void RaceSound::set_options(const RaceSoundOptions& o) {
     options_ = o;
     mix_->mode = o.mode;
-    if (specii_audio_ && sound_log()) LOG_INFO("SpecII race sound options: effects=%d volume=%d replay=%d replay_volume=%d mode=%d", int(o.effects_on), o.effects,
-                                               int(o.replay_effects_on), o.replay_effects, int(o.mode));
+    mix_->whine_volume = o.whine_volume;
 }
 
 void RaceSound::fade(float target, float seconds) {

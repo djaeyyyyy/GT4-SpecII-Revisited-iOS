@@ -65,6 +65,7 @@ std::array<F, 32> cue_table(const u8* b) {
 
 FeelTables feel_tables(const Program& program) {
     FeelTables t;
+    t.specii = program.specii();
     t.view_heading_gain = F::raw(program.w(0x69F4C8)), t.view_heading_damp = F::raw(program.w(0x69F4D0));
     u8 b[10];
     for (u32 k = 0; k < 10; ++k) b[k] = program.b(kSwayBytes + k);
@@ -157,17 +158,21 @@ u8 mean_level(u8 last, s32 now) {
 } // namespace
 
 void engine_sound(ex::Car& c, const FeelTables& t, u8 gearbox_kind, int draw_mode) {
-    if (draw_mode != 3) {
+    if (t.specii ? draw_mode < 3 : draw_mode != 3) {
         c.blowoff = kZero, c.x4e5 = 0, c.turbo_spool = 0, c.x4e4 = 0;
         return;
     }
     const bool hybrid = gearbox_kind == 3;
     const F idle = gt3r::ee::int_to_f(c.p.e.idle) * F::raw(0x3DD6774E); // rpm in rad/s
-    if (hybrid && c.omega < idle) {
+    if (hybrid && c.omega < idle && !t.specii) {
         c.x4e4 = 0, c.x4e5 = 0;
         return;
     }
     F load = c.turbo_load;
+    // Spec II (0x212CD8 as its plugin patches it: 0x212D7C .. 0x212D88): a load under 0.10472 is taken as the half the
+    // wheels' step leaves in $f13, the exhaust's last level as 0. Measured in the running game: coasting at 5.1 of 12.7
+    // aimed at, the exhaust's byte rests at 2 (11 with the throttle open), the engine's at 12.
+    if (t.specii && load < F::raw(0x3DD6774E)) load = kHalf, c.x4e5 = 0;
     if (kOne < load) load = kOne;
     const F share = c.torque_friction / (c.torque_friction + c.torque_wot);
     F d = load - share;

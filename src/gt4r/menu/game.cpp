@@ -60,7 +60,9 @@ const Default kDefaults[] = {
     // through to script stand-ins.
     {"randomizer_flag", 0}, {"randomizer_flag6", 0}, {"global_asmo", 0}, {"global_asmu", 0}, {"global_tcsc", 0},
     {"show_owned_cars", 0}, {"cam_flag", 0}, {"gauge_mode", 0}, {"aspec_reward", 0}, {"video_mode", 0},
-    {"transmission_volume", 0},
+    // The text Spec II's scripts keep their settings in, between runs (a spare option of the Online Beta's), as its first
+    // boot writes it (boot's EntryRoot): without it those settings were lost, and the Transmission volume with them.
+    {"entrance_addr", std::string("r=0;o=-1;u=-1;t=-1;as=-1;so=1;vm=1;c=8;g=-1;tm=2")},
 };
 
 } // namespace
@@ -214,6 +216,37 @@ void GameState::options_from_text(const std::string& text) {
         } else if (value.find_first_of(".eE") != std::string::npos) options[name] = std::strtof(value.c_str(), nullptr);
         else options[name] = s32(std::strtol(value.c_str(), nullptr, 10));
     }
+    mend_specii_options();
+}
+
+// Spec II's settings text: a setting that is missing, or one that is -1 for "not set yet" where its scripts read that as
+// switched on (r, the randomizers' bits: every bit set), gets the value a new game has. 0.9.8 and before kept no text at all,
+// so its Options page showed both randomizers on and forgot them switched off; -1 could be saved from that page since.
+void GameState::mend_specii_options() {
+    const auto it = options.find("entrance_addr");
+    std::string* text = it == options.end() ? nullptr : std::get_if<std::string>(&it->second);
+    if (!text) return;
+    struct Setting {
+        const char* name;
+        int fresh;
+        bool signed_; // -1 is a choice of its own ("Default")
+    };
+    static constexpr Setting kSettings[] = {{"r", 0, false}, {"o", -1, true}, {"u", -1, true}, {"t", -1, true}, {"as", -1, true},
+                                            {"so", 1, false}, {"vm", 1, false}, {"c", 8, false}, {"g", -1, true}, {"tm", 2, false}};
+    std::string out;
+    for (const Setting& s : kSettings) {
+        const std::string all = ";" + *text, name = ";" + std::string(s.name) + "=";
+        const size_t at = all.find(name);
+        long v = s.fresh;
+        if (at != std::string::npos) {
+            const char* from = all.c_str() + at + name.size();
+            char* end = nullptr;
+            if (const long kept = std::strtol(from, &end, 10); end != from && (s.signed_ || kept >= 0)) v = kept;
+        }
+        if (!out.empty()) out += ';';
+        out += std::string(s.name) + "=" + std::to_string(v);
+    }
+    *text = out;
 }
 
 CarRecord::CarRecord() {

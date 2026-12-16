@@ -1,7 +1,16 @@
 diff --git a/src/app/online_lobby.cpp b/src/app/online_lobby.cpp
-index 5974418..a32ca00 100644
+index 5974418..e2fe063 100644
 --- a/src/app/online_lobby.cpp
 +++ b/src/app/online_lobby.cpp
+@@ -151,7 +151,7 @@ void OnlineLobby::lobby_update(MenuInput& m) {
+         ns.cancel_start();
+         status("Start cancelled: not everyone is ready", true);
+     }
+-    if (page_ != kPageStart && !ns.active()) to_start();
++    if (page_ != kPageStart && !ns.active() && !page_without_session()) to_start();
+     open_launch_session();
+     announce_session();
+     run_script();
 @@ -368,7 +368,7 @@ void OnlineLobby::edit_pointer(MenuInput& m) {
      for (const PointerInput::Action& a : pointer_.take()) {
          if (a.kind != PointerInput::Action::Kind::Click) continue;
@@ -121,10 +130,10 @@ index 5974418..a32ca00 100644
          if (!v.empty()) ui.text(330, y, Ui::clip(v, 260), edit ? colors::kAccent : colors::kDim);
      }
 diff --git a/src/app/online_lobby.h b/src/app/online_lobby.h
-index b5f4140..b0ec942 100644
+index b5f4140..38ce277 100644
 --- a/src/app/online_lobby.h
 +++ b/src/app/online_lobby.h
-@@ -132,6 +132,11 @@ protected:
+@@ -132,6 +132,13 @@ protected:
      virtual std::string start_hint() const { return ""; }
      virtual std::vector<LobbyRow> start_rows() { return {}; }
      virtual void start_row_action(int id, int h) {}
@@ -133,10 +142,12 @@ index b5f4140..b0ec942 100644
 +    virtual bool has_lobby_browser() const { return false; }
 +    virtual std::string lobby_browser_value() const { return ""; }
 +    virtual void open_lobby_browser() {}
++    // The open side page is used before a session is (the lobby browser): it stays open without one.
++    virtual bool page_without_session() const { return false; }
      virtual u16 default_port() const { return net::kDefaultPort; }
      virtual std::string default_server() const { return ""; } // none until the player chooses one
      // Offered in the relay server's text when none is set (used only once the player confirms it).
-@@ -297,7 +302,9 @@ private:
+@@ -297,7 +304,9 @@ private:
  
      void update_start(MenuInput& m);
      void start_action(int row, bool circle);

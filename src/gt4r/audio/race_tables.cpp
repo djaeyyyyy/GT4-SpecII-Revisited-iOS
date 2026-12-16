@@ -46,6 +46,47 @@ bool find_gains(ByteSpan d, RaceSoundTables& t, size_t* where = nullptr) {
     }
 }
 
+// Spec II's whine gains, from the table's columns by the option (race_tables.h).
+void set_whine_gains(RaceSoundTables& t) {
+    const auto column = [&t](int view, int c) {
+        const size_t i = size_t(view * RaceSoundTables::kChannels + c);
+        constexpr size_t n = size_t(RaceSoundTables::kChannels);
+        return i < n * size_t(RaceSoundTables::kViews) ? t.gain[i / n][i % n] : 0.0f;
+    };
+    for (int v = 0; v < RaceSoundTables::kViews; ++v) {
+        t.whine_gain[0][size_t(v)] = 0.0f;
+        t.whine_gain[1][size_t(v)] = column(v, 19);
+        t.whine_gain[2][size_t(v)] = column(v, 11);
+        t.whine_gain[3][size_t(v)] = column(v, 25);
+    }
+}
+
+// Spec II's gains (0x663800): the same five rows of 24 words, but six of the spare columns hold numbers too, so the table
+// is known by the 100s of the last two columns, the afterfire's pairs of powers before it and the columns that only the
+// camera's own car or an in-car view has.
+bool find_afterfire(ByteSpan d, size_t gains, RaceSoundTables& t);
+bool find_specii_gains(ByteSpan d, RaceSoundTables& t, size_t* where) {
+    constexpr size_t kSize = kGainRow * RaceSoundTables::kViews;
+    for (size_t at = 16; at + kSize <= d.size(); at += 4) {
+        const auto word = [&](int v, int c) { return s16_at(d, at + kGainRow * size_t(v) + 2 * size_t(c)); };
+        if (word(0, 23) != 100 || word(0, 22) != 100) continue;
+        bool ok = word(0, 15) == 100 && word(0, 7) > 0;
+        for (int v = 0; ok && v < RaceSoundTables::kViews; ++v) {
+            ok = word(v, 22) == 100 && word(v, 23) == 100 && word(v, 0) > 0 && word(v, 1) > 0;
+            for (int c = 0; ok && c < RaceSoundTables::kChannels; ++c) ok = word(v, c) >= 0 && word(v, c) <= 10000;
+            if (v > 0) ok = ok && word(v, 7) == 0 && word(v, 15) == 0;
+            if (v == 1 || v == 3) ok = ok && word(v, 2) == 0 && word(v, 3) == 0;
+        }
+        if (!ok || !find_afterfire(d, at, t)) continue;
+        for (int v = 0; v < RaceSoundTables::kViews; ++v)
+            for (int c = 0; c < RaceSoundTables::kChannels; ++c) t.gain[size_t(v)][size_t(c)] = float(word(v, c)) * 0.01f;
+        set_whine_gains(t);
+        *where = at;
+        return true;
+    }
+    return false;
+}
+
 // Prologue's views' gains (its 0x3B3978 reads them): five rows of sixteen floats, one per
 // channel, with 1.0 in the last column of every row, the in-car rush (column 7) only from the
 // car's own in-car view, and the turbo's two (columns 2, 3) silent from the other cars' views.
@@ -110,41 +151,52 @@ constexpr size_t kRecord = 0x28, kBlock = 0x2A;
 
 bool curve_record(ByteSpan d, size_t at) { return at + kRecord <= d.size() && d[at] <= 1 && d[at + 1] == 4 && d[at + 2] == 4 && d[at + 3] == 4; }
 
-bool find_params(ByteSpan d, RaceSoundTables& t) {
+// Where the block keeps its parts. Spec II's program (0x663AF8) has the same numbers with the parts padded apart, a byte
+// for the wake between the wind's and the cabin's, and a second wind and cabin set nothing selects (0x21CFC0 gives 0).
+struct ParamsLayout {
+    size_t roar, wind, cabin, levels, clash, hard, size;
+    bool wake; // the wind's byte +7 over 100
+};
+constexpr ParamsLayout kGt4Params{0x06, 0x0E, 0x16, 0x1C, 0x26, 0x28, kBlock, false};
+constexpr ParamsLayout kSpecIIParams{0x08, 0x10, 0x19, 0x30, 0x3A, 0x3C, 0x3E, true};
+
+bool find_params(ByteSpan d, RaceSoundTables& t, const ParamsLayout& l = kGt4Params) {
     for (size_t at = 0; at + kRecord <= d.size(); at += 4) {
         if (!curve_record(d, at) || (at >= kRecord && curve_record(d, at - kRecord))) continue;
         size_t n = 0;
         while (curve_record(d, at + kRecord * n)) ++n;
         if (n < 9 || n > 16) continue;
         const size_t b = at + kRecord * n;
-        if (b + kBlock > d.size()) continue;
+        if (b + l.size > d.size()) continue;
         const u8* p = d.data() + b;
+        const u8 *roar = p + l.roar, *wind = p + l.wind, *cabin = p + l.cabin, *levels = p + l.levels;
         // (the wind's and the cabin's speeds and revs rise; the whine's torque is not 0)
-        if (p[0x02] == 0 || p[0x10] >= p[0x11] || p[0x12] > p[0x13] || p[0x17] >= p[0x18] || p[0x09] >= p[0x0A]) continue;
+        if (p[0x02] == 0 || wind[2] >= wind[3] || wind[4] > wind[5] || cabin[1] >= cabin[2] || roar[3] >= roar[4]) continue;
         RaceSoundTables::Params& o = t.params;
         const float kmh10 = 10.0f / 3.6f; // a byte counts 10 km/h
-        const float drag = float(p[0x0E]) / 10.0f;
+        const float drag = float(wind[0]) / 10.0f;
         const auto square = [](float v) { return v * v; };
-        o.wind_gain = drag * square(float(p[0x0F]) / 10.0f / 100.0f);
-        o.wind_speed_lo = float(p[0x10]) * kmh10, o.wind_speed_hi = float(p[0x11]) * kmh10;
-        o.wind_rpm_lo = float(p[0x12]) * 100.0f, o.wind_rpm_hi = float(p[0x13]) * 100.0f;
-        o.wind_max = float(p[0x14]) / 10.0f;
-        o.incar_gain = drag * square(float(p[0x16]) / 10.0f / 100.0f);
-        o.incar_speed_lo = float(p[0x17]) * kmh10, o.incar_speed_hi = float(p[0x18]) * kmh10;
-        o.incar_pitch_lo = float(p[0x19]) / 100.0f, o.incar_pitch_hi = float(p[0x1A]) / 100.0f;
-        o.incar_max = float(p[0x1B]) / 10.0f;
-        o.roar_narrow = float(p[0x06]) / 100.0f, o.roar_wide = float(p[0x07]) / 100.0f;
-        o.roar_gain = float(p[0x08]) / 100.0f;
-        o.roar_speed_lo = float(p[0x09]) * kmh10, o.roar_speed_hi = float(p[0x0A]) * kmh10;
-        o.roar_pitch_lo = float(p[0x0B]) / 100.0f, o.roar_pitch_hi = float(p[0x0C]) / 100.0f;
-        o.roar_max = float(p[0x0D]) / 10.0f;
+        o.wind_gain = drag * square(float(wind[1]) / 10.0f / 100.0f);
+        o.wind_speed_lo = float(wind[2]) * kmh10, o.wind_speed_hi = float(wind[3]) * kmh10;
+        o.wind_rpm_lo = float(wind[4]) * 100.0f, o.wind_rpm_hi = float(wind[5]) * 100.0f;
+        o.wind_max = float(wind[6]) / 10.0f;
+        o.wake = l.wake ? float(wind[7]) / 100.0f : 1.0f;
+        o.incar_gain = drag * square(float(cabin[0]) / 10.0f / 100.0f);
+        o.incar_speed_lo = float(cabin[1]) * kmh10, o.incar_speed_hi = float(cabin[2]) * kmh10;
+        o.incar_pitch_lo = float(cabin[3]) / 100.0f, o.incar_pitch_hi = float(cabin[4]) / 100.0f;
+        o.incar_max = float(cabin[5]) / 10.0f;
+        o.roar_narrow = float(roar[0]) / 100.0f, o.roar_wide = float(roar[1]) / 100.0f;
+        o.roar_gain = float(roar[2]) / 100.0f;
+        o.roar_speed_lo = float(roar[3]) * kmh10, o.roar_speed_hi = float(roar[4]) * kmh10;
+        o.roar_pitch_lo = float(roar[5]) / 100.0f, o.roar_pitch_hi = float(roar[6]) / 100.0f;
+        o.roar_max = float(roar[7]) / 10.0f;
         o.whine_gain_lo = float(p[0x00]) / 100.0f, o.whine_gain_hi = float(p[0x01]) / 100.0f;
         o.whine_torque = float(p[0x02]) * 9.8f; // kgf m
         o.whine_pitch_lo = float(p[0x04]) / 10.0f;
         o.whine_pitch_rate = (float(p[0x03]) / 10.0f - o.whine_pitch_lo) / 1047.1976f; // (over 10,000 turns a minute)
-        o.engine_level = float(p[0x1C]) / 100.0f, o.exhaust_level = float(p[0x1D]) / 100.0f;
-        o.turbine_level = float(p[0x1E]) / 100.0f, o.blowoff_scale = float(p[0x1F]) / 10.0f;
-        o.clash_scale = float(p[0x26]) / 100.0f, o.clash_mid = float(p[0x28]) / 100.0f, o.clash_hard = float(p[0x29]) / 100.0f;
+        o.engine_level = float(levels[0]) / 100.0f, o.exhaust_level = float(levels[1]) / 100.0f;
+        o.turbine_level = float(levels[2]) / 100.0f, o.blowoff_scale = float(levels[3]) / 10.0f;
+        o.clash_scale = float(p[l.clash]) / 100.0f, o.clash_mid = float(p[l.hard]) / 100.0f, o.clash_hard = float(p[l.hard + 1]) / 100.0f;
         return true;
     }
     return false;
@@ -169,19 +221,22 @@ RaceSoundTables RaceSoundTables::flat() {
     return t;
 }
 
-RaceSoundTables RaceSoundTables::gt4_baseline() {
+RaceSoundTables RaceSoundTables::specii_baseline() {
     RaceSoundTables t = flat();
-    // The US GT4 1.01 tables, verified from SCUS_973.28. Spec II's Online Beta ELF
-    // changes the layout enough that the signatures below no longer find these tables.
-    constexpr float kGains[5][16] = {
-        {6.50f, 7.00f, 4.00f, 12.00f, 1.50f, 4.00f, 13.00f, 2.00f, 10.00f, 1.00f, 6.00f, 3.50f, 4.00f, 3.20f, 7.00f, 1.00f},
-        {3.50f, 4.70f, 0.00f, 0.00f, 0.40f, 0.30f, 0.20f, 0.00f, 0.50f, 0.30f, 3.00f, 0.50f, 4.00f, 1.60f, 7.00f, 0.00f},
-        {3.00f, 6.50f, 0.00f, 0.00f, 1.00f, 1.50f, 4.50f, 0.00f, 5.00f, 1.00f, 4.50f, 2.20f, 4.00f, 2.40f, 7.00f, 0.00f},
-        {2.50f, 4.20f, 0.00f, 0.00f, 0.20f, 0.00f, 0.20f, 0.00f, 0.50f, 0.00f, 2.25f, 0.50f, 4.00f, 1.60f, 7.00f, 0.00f},
-        {5.00f, 15.00f, 0.50f, 4.00f, 0.00f, 7.00f, 2.00f, 0.00f, 60.00f, 0.30f, 6.00f, 5.00f, 8.00f, 1.20f, 11.00f, 0.00f},
+    t.specii = true;
+    // Spec II v1.10's SCUS_974.36 (0x663800, 0x6F0268, 0x663AF8).
+    constexpr s16 kGains[kViews][kChannels] = {
+        {650, 700, 400, 1200, 150, 400, 1300, 200, 1000, 100, 600, 350, 400, 320, 700, 100, 155, 900, 1100, 250, 600, 130, 100, 100},
+        {350, 470, 0, 0, 40, 30, 20, 0, 50, 30, 300, 50, 400, 160, 700, 0, 0, 480, 780, 0, 50, 30, 100, 100},
+        {300, 650, 0, 0, 100, 150, 450, 0, 500, 100, 450, 220, 400, 240, 700, 0, 0, 350, 1200, 130, 250, 100, 100, 100},
+        {250, 420, 0, 0, 20, 0, 20, 0, 50, 0, 225, 50, 400, 160, 700, 0, 0, 260, 670, 0, 50, 0, 100, 100},
+        {500, 1500, 50, 400, 0, 700, 200, 0, 6000, 30, 600, 500, 800, 120, 1100, 0, 0, 1000, 1850, 0, 6000, 30, 100, 100},
     };
     for (int v = 0; v < kViews; ++v)
-        for (int c = 0; c < 16; ++c) t.gain[size_t(v)][size_t(c)] = kGains[v][c];
+        for (int c = 0; c < kChannels; ++c) t.gain[size_t(v)][size_t(c)] = float(kGains[v][c]) * 0.01f;
+    set_whine_gains(t);
+    t.afterfire = {50, 100, 25, 50, 20, 40, 15, 40, 20, 40, 15, 40, 10, 40, 10, 40};
+    t.found_afterfire = true;
 
     const float reaches[kModes][kMics] = {{9.0f, 9.0f, 9.0f}, {9.0f, 9.0f, 9.0f}, {9.0f, 9.0f, 9.0f}};
     const float slopes[kModes][kMics] = {{0.50f, 0.17f, 0.22f}, {0.50f, 0.10f, 0.22f}, {0.50f, 0.07f, 0.16f}};
@@ -189,7 +244,7 @@ RaceSoundTables RaceSoundTables::gt4_baseline() {
         for (int n = 0; n < kMics; ++n) t.mics[size_t(m)][size_t(n)] = {slopes[m][n], reaches[m][n]};
 
     Params& p = t.params;
-    p.wind_gain = 0.000343f, p.wind_speed_lo = 33.3f, p.wind_speed_hi = 180.6f;
+    p.wind_gain = 0.000343f, p.wind_speed_lo = 33.333f, p.wind_speed_hi = 180.556f;
     p.wind_rpm_lo = 2500.0f, p.wind_rpm_hi = 7500.0f, p.wind_max = 6.0f;
     p.incar_gain = 0.0028f, p.incar_speed_lo = 2.8f, p.incar_speed_hi = 172.2f;
     p.incar_pitch_lo = 0.60f, p.incar_pitch_hi = 1.50f, p.incar_max = 2.8f;
@@ -198,12 +253,20 @@ RaceSoundTables RaceSoundTables::gt4_baseline() {
     p.whine_gain_lo = 0.30f, p.whine_gain_hi = 1.00f, p.whine_torque = 490.0f;
     p.whine_pitch_lo = 0.30f, p.whine_pitch_rate = 0.00306f;
     p.engine_level = p.exhaust_level = 0.10f, p.turbine_level = 0.20f, p.blowoff_scale = 2.50f;
-    p.clash_scale = 0.60f;
+    p.clash_scale = 0.60f, p.clash_mid = 0.30f, p.clash_hard = 0.50f, p.wake = 0.80f;
     return t;
 }
 
 RaceSoundTables RaceSoundTables::find(ByteSpan image, bool specii_disc) {
-    RaceSoundTables t = specii_disc ? gt4_baseline() : flat();
+    if (specii_disc) {
+        RaceSoundTables t = specii_baseline();
+        size_t gains = 0;
+        t.found_gains = find_specii_gains(image, t, &gains);
+        t.found_mics = find_mics(image, t);
+        t.found_params = find_params(image, t, kSpecIIParams);
+        return t;
+    }
+    RaceSoundTables t = flat();
     size_t gains = 0;
     t.found_gains = find_gains(image, t, &gains);
     t.found_afterfire = t.found_gains && find_afterfire(image, gains, t);
@@ -217,7 +280,7 @@ RaceSoundTables RaceSoundTables::from_core(ByteSpan core_file, bool specii_disc)
     try {
         return from_program(gt3r::CoreImage::decode(core_file).program, specii_disc);
     } catch (const std::exception&) {
-        return specii_disc ? gt4_baseline() : flat();
+        return specii_disc ? specii_baseline() : flat();
     }
 }
 
@@ -225,7 +288,7 @@ RaceSoundTables RaceSoundTables::from_program(ByteSpan program, bool specii_disc
     try {
         return find(program, specii_disc);
     } catch (const std::exception&) {
-        return specii_disc ? gt4_baseline() : flat();
+        return specii_disc ? specii_baseline() : flat();
     }
 }
 

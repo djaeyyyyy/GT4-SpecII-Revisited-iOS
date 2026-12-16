@@ -59,6 +59,7 @@ struct RaceSoundTables {
         float wind_speed_lo = 0, wind_speed_hi = 1; // metres per second
         float wind_rpm_lo = 2500, wind_rpm_hi = 2500;
         float wind_max = 1;
+        float wake = 1;                             // how much of another car's wake the wind and the cabin feel (Spec II: 0.8)
         float incar_gain = 0;
         float incar_speed_lo = 0, incar_speed_hi = 1;
         float incar_pitch_lo = 1, incar_pitch_hi = 1;
@@ -93,6 +94,18 @@ struct RaceSoundTables {
     // of the car is at the camera (no places ahead and behind); the panner's gain is held to 1 before the master; the held
     // notes follow at once and the wheels' take the master once; no landing, afterfire, nitrous or heartbeat.
     bool prologue = false;
+    // Spec II's program (the Online Beta's layout, patched by its boot plugin): the cabin's rush is a pair of notes
+    // (in_car_l, in_car_r), no wheel landing is heard, and the gearbox's whine has a volume of its own.
+    bool specii = false;
+    // The whine's gain by the Transmission volume option (0 off, 1 quiet, 2 normal, 3 loud), per view. The option writes
+    // the column the mix reads (0x27EAD8): 255, 19, 11 or 25. 255 is past the table (silent, also where the memory there
+    // is not 0), 25 the next row's column 1, so the last view's loud is 0.
+    static constexpr int kWhineVolumes = 4, kWhineNormal = 2;
+    std::array<std::array<float, kViews>, kWhineVolumes> whine_gain{};
+    float gear_whine_gain(SoundView v, int volume) const {
+        if (!specii) return view_gain(v, SoundChannel::GearWhine);
+        return whine_gain[size_t(volume < 0 || volume >= kWhineVolumes ? kWhineNormal : volume)][size_t(v)];
+    }
     bool found() const { return found_gains && found_mics && found_params; }
 
     float view_gain(SoundView v, SoundChannel c) const { return gain[size_t(v)][size_t(c)]; }
@@ -100,10 +113,9 @@ struct RaceSoundTables {
 
     // Every gain 1, flat curves.
     static RaceSoundTables flat();
-    // Gran Turismo 4's US 1.01 race mix; used for the Online Beta / Spec II program when its
-    // changed executable layout prevents locating the equivalent data tables.
-    static RaceSoundTables gt4_baseline();
-    // From the unpacked program. Missing data uses a flat mix, or the GT4 baseline for Spec II.
+    // Spec II's numbers as its program has them, for when the program cannot be read.
+    static RaceSoundTables specii_baseline();
+    // From the unpacked program. Missing data uses a flat mix, or Spec II's known numbers for Spec II.
     static RaceSoundTables find(ByteSpan image, bool specii_disc = false);
     // From the packed program file of the disc (CORE.GT4); falls back when it cannot be read.
     static RaceSoundTables from_core(ByteSpan core_file, bool specii_disc = false);

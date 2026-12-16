@@ -118,6 +118,8 @@ void arrange_option_menu(LiveWidget& menu) {
             items[i]->set_property("pack_expand_x", Value::integer(1));
             items[i]->set_property("pack_fill_x", Value::integer(1));
         }
+        // (GT4 Online's, 0x433A34: each row takes part in the list and fills it; only its packing reads these.)
+        items[i]->set_property("packable", Value::integer(1)), items[i]->set_property("pack_type_x", Value::integer(4));
         items[i]->set_property("visible", Value::integer(open || chosen));
         items[i]->set_state(kActive, open && chosen);
     }

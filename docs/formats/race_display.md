@@ -450,7 +450,17 @@ and the left group at L + 0 (pedals), L + 32 (tire wear), L + 80 (fuel), L + 92 
 (signs), no G meter; the reduced form (display mode 1) has the plate 82 x 28 at (R - 26, B)
 (13, 1), the speed at (R - 59, B - 8), fuel at L + 74 and tire wear at L + 26.
 
-❓ Which of the optional parts (pedals, tire wear, fuel, signs, G meter, suggested gear, the
+**The steering display** (`RaceSteeringDisplay`, member 0x10E4; SCUS-97436: 0x10A4, vf5 0x1CB990) ✔ by code: shown with the
+display's flag bit 2 (`race_display_steering`), never in the two-player halves (0x1C8058). `replay_sign_gtforce`, 170 x 170, about
+(320, 450), turned by the player's steering (F +0x580, -1 .. 1) x -90 degrees, at 0.4375 of the display's opacity, drawn four times
+from the last frame's angle to this one's (ours: once). While it is shown the small panel (layout 1) stands in every view and for
+the hybrid's (0x1C7748, 0x1C7784), and the G meter is left out (0x1C5DD8); the G meter's own switch is bit 9, the suggested gear's
+bit 8. Ours: none in a replay.
+
+**Spec II's Race Gauge Mode** ("g=" of option.entrance_addr, `toggleGaugeMode` 0x68C030): puts one answer in place of the view's
+layout function (0x238000): 0 the driver's panel and 1 the small panel in every view, -1 the function as it was.
+
+❓ Which of the other optional parts (pedals, tire wear, fuel, signs, G meter, suggested gear, the
 steering picture `replay_sign_gtforce`) are shown in a given race: the race's rules and the
 options `race_display_meter`, `race_display_steering`, `race_display_g_meter`,
 `race_display_suggested_gear`, `race_display_map`, `race_display_time`, `race_display_lap`,

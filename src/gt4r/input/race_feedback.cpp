@@ -114,8 +114,8 @@ FeedbackOptions FeedbackOptions::from(const PortConfig& port, u8 wheel) {
     return o;
 }
 
-void RaceFeedback::step(const CarFeel& feel, float dt, bool specii) {
-    feel_ = feel, specii_ = specii;
+void RaceFeedback::step(const CarFeel& feel, float dt) {
+    feel_ = feel;
     gt3r::sim::VehicleState s;
     gt3r::sim::VehicleTelemetry t;
     s.speed_kmh = feel.speed * 3.6f;
@@ -146,14 +146,8 @@ void RaceFeedback::step(const CarFeel& feel, float dt, bool specii) {
 }
 
 gt3r::PadRumble RaceFeedback::rumble(bool original, bool dualsense) const {
-    if (!original) {
-        gt3r::PadRumble r = model_.rumble(false, dualsense);
-        // Spec II can tune the game's own vibration data. Keep that GT4 signal in Modern mode
-        // too, scaled to the host motor's 0..255 range, so ordinary road feedback is not lost
-        // when the newer slip/kerb model has no event to amplify.
-        if (specii_ && feel_.pad_output) r.large = std::max(r.large, u8(std::clamp(int(feel_.rumble) * 255 / 127, 0, 255)));
-        return r;
-    }
+    // (Modern: never the game's own level, also on a Spec II disc, whose vibration runs all the time.)
+    if (!original) return model_.rumble(false, dualsense);
     gt3r::PadRumble r;
     if (!feel_.pad_output) return r;
     r.small = (feel_.small & 1) ? 255 : 0, r.large = feel_.rumble;

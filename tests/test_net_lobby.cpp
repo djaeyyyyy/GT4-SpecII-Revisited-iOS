@@ -408,7 +408,7 @@ TEST(net_lobby_discovery) {
     answer.port = 5555, answer.name = "One", answer.disc = "gt4", answer.players = 2, answer.open = false;
     for (int t = 0; t < 2000 && guest.found().empty(); t += 2) host.poll(answer), guest.poll(), nap();
     bool seen = false; // (another lobby of this machine may answer too)
-    for (const net::FoundLobby& f : guest.found()) seen = seen || (f.address == "127.0.0.1:5555" && f.name == "One" && f.disc == "gt4" && f.players == 2 && f.limit == 6 && !f.open);
+    for (const net::FoundLobby& f : guest.found()) seen = seen || (f.address == "127.0.0.1:5555" && f.name == "One" && f.disc == "gt4" && f.players == 2 && f.limit == gt3r::net::kMaxPlayers && !f.open);
     CHECK(seen);
 }
 

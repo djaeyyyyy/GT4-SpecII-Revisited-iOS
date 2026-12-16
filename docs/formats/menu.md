@@ -354,6 +354,21 @@ packing), so it follows a box that grows. Without a rectangle a window has the p
 size (a page 640 x 480, a window 128 x 128). Packing the gtmode, setting, cursor and
 quick-event pages gives the rectangles their files were saved with, every one.
 
+**GT4 Online's boxes** (Spec II's program, SCUS_974.36; `OnlinePacker`): its page files have no `packing`
+but two switches: a box packs when its own `pack_children` is set (widget +0xB0 bit 8), a child takes part
+when its own `packable` is (bit 4) and it is visible (0x35C878); the script's `packing` sets both
+(0x3D5740). The box classes (mBox, 0x3578B8) start with both, a page, a scroll window and a plain composite
+with neither. A child asks (0x3CE288) for the size its file or script gave it, at least what its own
+children need; `pack_allocate_x/y/w/h` 0 keeps that part as it is. `pack_type_x/y`: 0 stays at the near
+edge, 1 middle, 2 near, 3 far, 4 fills; a type other than 0 shares the room left. `pack_side`: 0 top, 1
+left, 2 right, 3 bottom. `pack_pad_*` is the margin around a child, `inner_pad_*` the box's own.
+HBox / VBox (0x453EC8, 0x4540C8) line up, sides 2 and 3 from the far end. FBox, RootWindow and
+ScrollWindow (0x3F7018, 0x3F76C8) put each child against its side of the room the ones before it left.
+SBox, ScaleBar, OptionMenu and SliderBar (0x438DF8, 0x438F60) have each child by itself. MBox 0x4215F0,
+0x423900. The children are placed anew only when something they are placed by changed (+0xB0 bits 0x10 to
+0x40), so a child an actor moves stays moved. Packing Spec II's pages gives the rectangles their files were
+saved with, but for rows a script hides and the pop-ups, which their owners place.
+
 **SelectBox, SelectBar** (0x2D8C90: ratio 0.2, magnify 1, item 16 x 16, no repeat): the first
 child appended gives the rows their size (0x2DB8B8); rows lie along `direction` with
 `spacing`, across at `border_width` (vertical) or against the far edge less the border
@@ -625,7 +640,8 @@ program's tables of names (0x437758; the accessors 0x436810 on): `unit_velocity`
 `replay_play_mode` +0x114C (`STRAIGHT`, `SHUFFLE`) (Option offsets); a new game's are the
 constructors' (`MILD`, `STEREO`, `NONE`, `SUBJECTIVE`, `STANDARD` / `SUPER_FINE`, `4x3`, `typeA`,
 `AMATEUR`, `NORMAL`, `STRAIGHT`). They are also kept as text lines in
-`<data folder>/gt4r-options.txt`.
+`<data folder>/gt4r-options.txt`, written at an apply or save, when a page opens or closes with them changed (Spec II's
+settings page sets `entrance_addr` with no apply), and when a project ends.
 
 **The program's start** ends with the configuration's `last_strap()` (0x108BF8 -> 0x10B268):
 the zone, the credits a new game has (10,000), the music play lists. A loaded game's credits
@@ -971,7 +987,7 @@ asked for until then (here the running one when none was asked) becomes the last
 | `race_*`, `replay_*` volumes, `sound_type` | `race`, `replay`, `sound_type` | the race's sound | `audio::race_sound_options(setup.options)` in race_world.cpp as the race is built; again at each run's and replay's start and on the way back to the pre-race page (screen_race.cpp `set_sound_options`) |
 | `race_color_correction`, `replay_color_correction` | `race_picture`, `replay_picture` | the race's picture (`race::PictureSettings`) | screen_race.cpp: `pictures_from_options` at a race's start from the menus and on the way back to the pre-race page, `pictures_to_options` after it (the pause's changes kept) |
 | `unit_velocity`, `unit_power`, `unit_torque` | `velocity`, `power`, `torque` | the menus' figures (MUnit, the car pages) | the natives read the state; the race display's speed: `RaceHud::set_mph` from `settings_from(setup.options).velocity` (screen_race.cpp) |
-| `race_display_*`, `replay_display_enable` | `display`, `replay_display` | the race display (race_hud): the map, the times, the laps, the place and the meters hidden when off (`HudState::show_*`); a replay's display (`replay_display`) | ❓ the steering, car name, suggested gear and G meter parts are not drawn as parts of their own |
+| `race_display_*`, `replay_display_enable` | `display`, `replay_display` | the race display (race_hud): the map, the times, the laps, the place and the meters hidden when off (`HudState::show_*`); a replay's display (`replay_display`) | the G meter, the suggested gear and the steering display by their own switches (race_display.md) |
 | `view_type` | `view` | the race's first view (SUBJECTIVE the nose view, BONNET the higher one, OVERLOOK the chase view; 0x388C00 by 0x388D40); a race's or a B-spec race's end (race mode +0xCC8 0 or 1, not a replay) writes its player's view back (0x388CC8 by 0x388D80), so the next race starts in the view the last one was left in | screen_race.cpp: a race from the menus starts in it; `keep_player_view` at each run's end writes it back and makes it the sequence's next race's first view (a championship's next race) (ours: `[cameras] last_view`, the exact view when `race_views = all`; Quick race, whose options are never written back, starts from it) |
 | `automatic_gear`, `assist_asm`, `assist_tcs`, `steering_assist_1p`, `active_steering_1p` | `automatic`, `asm_on`, `tcs_on`, ... | Arcade's car page and Quick Tune offer the first three (their scripts read and write the option); the race: `RaceScreen::player_choice` | Arcade's race and time trial by their menus' work, the others by `automatic_gear` with the aids on; the wheel's two always (input.md "Which choices a race takes") |
 | `race_laps`, `tire_damage`, `penalty_type` | `laps`, `tire_damage`, `penalty` | Arcade's single race: its laps (race_laps), whatever its row's (`sample_entry_6`: 2; ✔ on the original: race_laps 4 shows Lap 1/4 at Tsukuba); Arcade's scripts read race_laps only to place the opponents (the race's length on a rolling-start course); 🔎 the race's rules | `menu::complete_race_request` puts race_laps into an Arcade single race's request when its scripts give no laps (`disc_e2e_arcade_race_laps`), and the race screen runs them over the row's (`menu::laps_without_request`, `menu_laps_without_request`) |

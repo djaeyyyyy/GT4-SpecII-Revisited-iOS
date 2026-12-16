@@ -183,6 +183,24 @@ TEST(mdls_becomes_gtm1) {
     }
 }
 
+// A short jump of 128 bytes or more leads forward (Spec II's "PSP cars": the Furai's middle level of detail jumps 0x83 to the
+// program's end; with a sign it led back and the program never ended), in the converter and in what the engine then runs.
+TEST(mdls_long_short_jump) {
+    CHECK(mdls::jump8_target(0x100, 0x02) == 0x102 && mdls::jump8_target(0x100, 0x7F) == 0x17F && mdls::jump8_target(0x100, 0x83) == 0x183);
+    Bytes set = make_set();
+    const size_t at = set.size();
+    set.resize(at + 0xA0, 0x7F); // (no command: what the jump passes over is never read)
+    const u8 head[] = {0x04, 0x00, 0x08, 0x83}; // draw 0, jump from its operand at +3 to +0x86
+    std::memcpy(set.data() + at, head, sizeof head);
+    const u8 tail[] = {0x04, 0x00, 0x00};
+    std::memcpy(set.data() + at + 0x86, tail, sizeof tail);
+    put32(set, 0x80 + 0x18, u32(at));
+    put32(set, 0x10, u32(set.size()));
+    const gt3r::gtm1::Gtm1 g = gt3r::gtm1::Gtm1::parse(mdls::to_gtm1(set));
+    const std::vector<gt3r::gtm1::Draw> draws = g.run(0);
+    CHECK(draws.size() == 2);
+}
+
 TEST(disc_models_decode) {
     if (test::discs().empty()) SKIP("set GT4R_DISC");
     for (const auto& disc : test::discs()) {

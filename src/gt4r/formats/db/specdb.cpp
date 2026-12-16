@@ -229,6 +229,8 @@ SpecDb::SpecDb(Reader read, const Lister& list, std::string language) : read_(st
     prologue_ = prologue::is_prologue_folder(folder_);
     for (const std::string& name : list(folder_))
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".dbt") == 0) names_.push_back(name.substr(0, name.size() - 4));
+    const auto named = [&](const std::string& l) { return std::find(names_.begin(), names_.end(), "CAR_NAME_" + l) != names_.end(); };
+    if (!named(language_) && named("american")) language_ = "american";
 }
 
 SpecDb::~SpecDb() = default;
@@ -257,7 +259,32 @@ std::optional<ModPicture> SpecDb::mod_picture(std::string_view path) {
     if (const std::optional<ModPicture> p = mod_events().picture(path)) return p;
     if (const std::optional<ModCars::Picture> p = mod_cars().picture(path)) return ModPicture{p->disc, p->png};
     if (const std::optional<ModCars::Picture> p = mod_makers().picture(path)) return ModPicture{p->disc, p->png};
+    if (const std::optional<std::pair<std::string, size_t>> photo = ModMakers::photo_of(path)) {
+        const std::vector<std::string> photos = dealer_photos(photo->first);
+        if (photo->second < photos.size()) return ModPicture{std::string(), photos[photo->second], 960, 450};
+        return std::nullopt;
+    }
     return mod_wheels().picture(path);
+}
+
+std::vector<std::string> SpecDb::dealer_photos(std::string_view maker_key) {
+    const ModMakerDef* m = mod_makers().by_key(maker_key);
+    if (!m) return {};
+    std::vector<std::string> out = m->photo_files();
+    if (out.empty()) {
+        const ModCars& cars = mod_cars();
+        const Table* t = table("GENERIC_CAR");
+        const Labels* l = labels("GENERIC_CAR");
+        for (const std::string& label : cars.labels()) {
+            const std::optional<u32> id = t && l ? l->id(label) : std::nullopt;
+            if (!id) continue;
+            const ByteSpan row = t->row(*id);
+            if (row.size() <= 0x0F || row[0x0F] != m->maker) continue;
+            if (const std::optional<ModCars::Picture> p = cars.picture("piece/car_pict/" + label + ".img"); p && !p->png.empty()) out.push_back(p->png);
+        }
+    }
+    if (out.size() > kMaxDealerPhotos) out.resize(kMaxDealerPhotos);
+    return out;
 }
 
 // The mods' cars are worked out from the tables as the disc has them; then what they add goes into every table, label list
@@ -442,9 +469,35 @@ const Labels* SpecDb::labels(const std::string& name) {
         if (l && mods_) mods_->extend(name, *l);
         if (l && wheels_) wheels_->extend(name, *l);
         if (l && events_) events_->extend(name, *l);
+        if (l && !prologue_ && name.rfind("VARIATION", 0) == 0) name_paints(name.substr(9), *l);
         it = labels_.emplace(name, std::move(l)).first;
     }
     return it->second ? &*it->second : nullptr;
+}
+
+// The paints' labels are "<model>_<n>", and the model's files are found by them. Spec II's discs have cars without one (the
+// RX-7 Infini III of the "PSP cars" patch) or with the model's code alone (its FPV GT without stripes, "fpv_0003"). Their rows
+// name the model too: +0x00, a string of <language>_StrDB, the labels' code for every other car.
+void SpecDb::name_paints(const std::string& language, Labels& l) {
+    const Table* cars = table("CAR_VARIATION_" + language);
+    const Table* paints = table("VARIATION" + language);
+    const Strings* pool = strings(language + "_StrDB");
+    if (!cars || !paints || !pool) return;
+    std::map<u32, size_t> at;
+    for (size_t i = 0; i < l.entries.size(); ++i) at.emplace(l.entries[i].second, i);
+    for (size_t i = 0; i < cars->size(); ++i) {
+        const ByteSpan row = cars->row_at(i);
+        if (row.size() < 4) continue;
+        const u32 group = rd32(row, 0);
+        size_t first = 0;
+        if (!paints->rows(group, first)) continue;
+        const ByteSpan paint = paints->row_at(first);
+        if (paint.size() < 4) continue;
+        const std::string model = pool->at(rd32(paint, 0));
+        if (model.empty()) continue;
+        if (const auto known = at.find(group); known == at.end()) at.emplace(group, l.entries.size()), l.entries.emplace_back(model + "_0", group);
+        else if (l.entries[known->second].first == model) l.entries[known->second].first += "_0";
+    }
 }
 
 const Strings* SpecDb::strings(const std::string& name) {

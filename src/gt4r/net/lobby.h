@@ -60,6 +60,7 @@ struct Member {
     bool closed = false;  // setGameClosed
     RaceRules rules;
     LobbyLimits limits;
+    int player_limit = kMaxLobbyPlayers; // host: humans including the host
     bool operator==(const Member& o) const;
 };
 // A block of at most 1 KB; nullopt for another version's or a malformed one.
@@ -98,6 +99,10 @@ public:
     const Member& mine() const { return mine_; }
     // Changes our record (sent when it differs).
     void change(const std::function<void(Member&)>& f);
+    // The host's CPU lineup: each choice is sent through the session's CPU car-info channel and
+    // the count is part of its normal settings packet.
+    void set_cpu_cars(std::vector<CarChoice> cars);
+    const std::vector<CarChoice>& cpu_cars() const { return cpu_cars_; }
     // The records changed since the last call (raceMenuChanged 0x1F7520).
     bool changed();
 
@@ -147,6 +152,7 @@ private:
 
     gt3r::net::Session& session_;
     Member mine_;
+    std::vector<CarChoice> cpu_cars_;
     std::map<u8, Member> members_;
     std::map<u8, Bytes> seen_;
     std::optional<std::string> wanted_;

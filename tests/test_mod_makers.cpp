@@ -61,6 +61,7 @@ menu::Runtime::Config menus_config(Disc& d) {
         return out;
     };
     config.program = [&d] { return d.read_program(); };
+    config.program_image = [&d] { return d.program_image(); }, config.specii = d.info().specii; // (Spec II's program, as the app reads it)
     // The disc's zone, product and language (as the app's menus: EU_carlist on the European disc).
     config.region = d.info().region, config.product = d.info().product;
     if (const std::vector<std::string> langs = menu::project_languages(config.list, "boot"); !langs.empty() && std::find(langs.begin(), langs.end(), config.language) == langs.end())
@@ -100,7 +101,22 @@ TEST(mod_maker_file) {
         const std::optional<db::ModCars::Picture> icon = mm.picture("image/piece/tuner_logo2/voltra.png"), logo = mm.picture("piece/tuner_logo/voltra.img");
         CHECK(icon && logo && icon->png.size() > 20 && icon->png.compare(icon->png.size() - 22, 22, "images/voltra_icon.png") == 0 && logo->png.find("voltra_logo") != std::string::npos);
         CHECK(!mm.picture("piece/tuner_logo/toyota.img"));
+        const std::optional<db::ModCars::Picture> left = mm.picture("/piece/tuneshop_left/voltra.img");
+        CHECK(left && left->png.empty() && left->disc == "piece/tuneshop_left/nothing.img");
+        CHECK(v.photos.empty() && v.photo_files().empty());
     }
+    // Spec II's dealer photos: the maker's own, and the numbered paths the page asks for.
+    m = db::parse_mod_maker("[maker]\nname = X\ncountry = US\nphotos = images/a.png, images/b.png ; two\n", "x", &error);
+    CHECK(m && m->photos == std::vector<std::string>({"images/a.png", "images/b.png"}));
+    if (m) {
+        m->photos.push_back("../../secret.png"), m->file = "/mods/x/makers/x.ini";
+        CHECK(m->photo_files() == std::vector<std::string>({"/mods/x/images/a.png", "/mods/x/images/b.png"}));
+    }
+    const auto photo = db::ModMakers::photo_of("piece/tuner_screen/img/mg_mini_3.img");
+    CHECK(photo && photo->first == "mg_mini" && photo->second == 3);
+    for (const char* other : {"piece/tuner_screen/img/mini.img", "piece/tuner_screen/img/_1.img", "piece/tuner_screen/img/mini_.img", "piece/tuner_screen/img/mini_x.img",
+                              "piece/tuner_logo/mini_1.img", "piece/tuner_screen/img/.img"})
+        CHECK(!db::ModMakers::photo_of(other));
 }
 
 // Windows' mod files: the file layer lists them with backslashes ("<mods>\\<mod>\\makers\\<file>"), read alike.
@@ -154,6 +170,14 @@ TEST(disc_mod_maker_dealer) {
     CHECK(usa.items() && !usa.items()->empty() && usa.items()->back().as_string() == "voltra");
     const script::Value list = rt->vm().lookup("GTmodeProject::NewCarData::voltra_carlist");
     CHECK(list.items() && list.items()->size() == 1 && (*list.items())[0].as_string() == "voltra_one_26");
+    // Spec II: the prize randomizer's list has it once, beside the disc's cars; the dealer page's number of photos is there.
+    if (disc->info().specii) {
+        const script::Value prizes = rt->vm().lookup("GTmodeProject::PresentData::allcars_carlist");
+        const size_t in = prizes.items() ? size_t(std::count_if(prizes.items()->begin(), prizes.items()->end(), [](const script::Value& x) { return x.to_string() == "voltra_one_26"; })) : 0;
+        CHECK(in == 1 && prizes.items()->size() == d.cars.size());
+        CHECK(rt->vm().lookup("GTmodeProject::DealerRoot::ExtraDealerInfo::voltra_bgnum").kind == script::Kind::Int);
+        std::printf("  prizes: %zu cars\n", prizes.items() ? prizes.items()->size() : 0);
+    }
     rt->set_focus(*rt->current_page(), rt->current_page()->child("ScrollWindow")->child("clip")->child("space")->child("DealerUSA"));
     press({menu::Key::Accept});
     CHECK(page() == "NationRoot");

@@ -175,7 +175,7 @@ x86_64 and arm64 (GCC 13, Ubuntu 24.04):
 |---|---|---|---|
 | Windows x64, native | MSVC 2022 14.44 (Visual Studio 17 2022 generator) | ✅ builds, no-disc tests pass | GitHub Actions `windows-2022`: `gt4r`, `gt4tool`, `gt4r_tests` build; the tests without a disc give the same result as macOS test by test (205 run, 305 skipped, none failing) |
 | Windows x64, release package | MSVC 2022, SDL3.dll, ANGLE | ✅ packaged, starts | `gt4r-specii-windows-x64.zip` (contains `gt4r.exe`, `gt4tool.exe`, SDL3.dll, ANGLE, notices and docs); started from the archive with no disc on the runner, it draws the disc-choice page through ANGLE on Direct3D 11's software adapter (Microsoft Basic Render Driver) |
-| Windows x64, PC VR package | MSVC 2022, `-DGT3R_XR=ON` (SDL's development branch), SDL3.dll, ANGLE, `openxr_loader.dll` | ❓ not part of the SpecII release | The shared engine supports VR, but the ReSpecII workflow only packages Windows x64, Linux x86_64 and Android |
+| Windows x64, PC VR package | MSVC 2022, `-DGT3R_XR=ON` (SDL's development branch), SDL3.dll, ANGLE, `openxr_loader.dll` | ⚠️ packaged, starts | `gt4r-specii-windows-x64-vr.zip`; started on the runner without a headset; a headset not checked |
 | Windows x64, with the discs | MSVC 2022 | ❓ not run | the disc tests, a race and the 3D renderer on a real GPU (Vulkan) need a Windows PC with the discs |
 | Windows x64, cross | MinGW-w64 GCC 15 (from macOS) | ✅ builds, all tests pass under Wine | CrossOver's Wine: every test with both discs passes; a race's exact car records (`gt4tool state-hash`, Tsukuba, 6 cars, 60 s) are bit for bit the macOS ones, and the online cars' digests (`gt4tool car-digests`, 722 cars) the same |
 
@@ -386,18 +386,19 @@ For GT4 SpecII Revisited, make the release from the `ReSpecII` branch through Gi
 the version in `CMakeLists.txt` (`project(GT4SpecIIRevisited VERSION x.y.z)`) and add a matching
 `# GT4 SpecII Revisited x.y.z` section in `docs/RELEASE_NOTES.md`. Then run the **build** workflow
 with `platforms=all` and `release_tag=vx.y.z` (for example `v0.9.8`). On this branch, `all` means
-Windows x64, Linux x86_64 and Android arm64-v8a / x86_64; it does not build macOS or VR packages.
+Windows x64 and PC VR, macOS arm64, Linux x86_64 and arm64 (VR), Android arm64-v8a / x86_64 and Meta Quest; not iOS.
 Every platform uses the configured GitHub Actions compiler cache; Android also restores Gradle's
 dependency cache. The Android release uses the same signing key as 0.9.7, so it updates that release
 in place.
 
 The workflow creates a draft release, builds and uploads the packages, checks the signed Android
 APK and adds `SHA256SUMS`. It names packages `gt4r-specii-windows-x64.zip`,
-`gt4r-specii-linux-x86_64.tar.gz` and `gt4r-specii-android.apk`. Review the draft's files and notes
+`gt4r-specii-windows-x64-vr.zip`, `gt4r-specii-macos-arm64.zip`, `gt4r-specii-linux-x86_64.tar.gz`,
+`gt4r-specii-linux-arm64-vr.AppImage`, `gt4r-specii-android.apk` and `gt4r-specii-quest.apk`. Review the draft's files and notes
 on the Releases page, then publish it. `tools/release/release-notes.sh v0.9.8` previews the notes
 that Actions attaches to the draft.
 
-The three package files keep the same names in every release, so `/releases/latest/download/` links
+The package files keep the same names in every release, so `/releases/latest/download/` links
 and the game's **Download update** point to the newest published version. Desktop archives contain
 a folder named for the version and platform.
 

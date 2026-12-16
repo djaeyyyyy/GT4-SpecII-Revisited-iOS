@@ -669,6 +669,47 @@ TEST(drive_camera_prologue) {
     CHECK(std::fabs(p.view.at(2, 1)) < 1e-4f && std::fabs(p.eye.y - seat.y) < 1e-3f);
 }
 
+// Spec II's camera settings: the views its button steps through, the first view of a race, and the loose chase view, which turns
+// after the car more slowly and swings past it before it settles behind.
+TEST(drive_camera_specii) {
+    using race::DriveCamera;
+    std::map<std::string, std::variant<gt3r::s32, float, std::string>> o;
+    const auto read = [&](const char* t) { o["entrance_addr"] = std::string(t); return race::SpecIICameras::from_options(o); };
+    race::SpecIICameras c = race::SpecIICameras::from_options(o); // (a new game's: the roof view)
+    CHECK(!c.bonnet && !c.interior && !c.loose && c.roof);
+    CHECK((DriveCamera::specii_views(c) == std::vector<int>{0, 1, 7}));
+    c = read("r=0;o=-1;vm=1;c=15;g=-1;tm=2");
+    CHECK(c.bonnet && c.interior && c.loose && c.roof && (DriveCamera::specii_views(c) == std::vector<int>{0, 1, 6, 7, 18}));
+    c = read("c=4;g=0");
+    CHECK(!c.bonnet && !c.interior && c.loose && !c.roof && DriveCamera::specii_views(c).size() == 2);
+    CHECK(read("gt4-pubeta.muis.pdonline.scea.com").roof);
+    CHECK(race::specii_setting(o, "g") == std::nullopt);
+    o["entrance_addr"] = std::string("r=0;c=8;g=-1;tm=2");
+    CHECK(race::specii_setting(o, "g") == -1 && race::specii_setting(o, "tm") == 2 && race::specii_setting(o, "r") == 0 && !race::specii_setting(o, "m"));
+    for (int v : {0, 1, 6, 7, 18}) CHECK(DriveCamera::specii_first_view(read("c=15"), DriveCamera::option(v), v) == v);
+    CHECK(DriveCamera::specii_first_view(read("c=8"), "BONNET", -1) == 7 && DriveCamera::specii_first_view(read("c=0"), "BONNET", 6) == 0);
+    CHECK(DriveCamera::specii_first_view(read("c=8"), "SUBJECTIVE", 18) == 0 && DriveCamera::specii_first_view(read("c=8"), "OVERLOOK", 7) == 1);
+
+    race::CarSpec spec;
+    race::CarState s = standing_car(spec, false);
+    std::vector<race::CameraMount> mounts(25);
+    mounts[1] = {{0, 1.7f, 6.0f}, 8, 0, 0, 2.699f, 2};
+    DriveCamera tight, loose;
+    tight.set_specii(read("c=8")), loose.set_specii(read("c=12"));
+    tight.reset(s), loose.reset(s);
+    s.forward = {0, 0, -1}, s.right = {1, 0, 0}; // a quarter turn at once
+    const gt3r::render::Mat4 body = race::body_matrix(s, spec);
+    float past = 0;
+    for (int i = 1; i <= 360; ++i) {
+        tight.step(s, 1.0f / 60), loose.step(s, 1.0f / 60);
+        const gt3r::render::Vec3 a = tight.pose(s, body, mounts, DriveCamera::kChase, false).eye, b = loose.pose(s, body, mounts, DriveCamera::kChase, false).eye;
+        if (i == 15) CHECK(b.z - body.at(2, 3) < a.z - body.at(2, 3) - 1.0f);
+        if (i == 360) CHECK(std::fabs(a.x - body.at(0, 3)) < 0.05f && std::fabs(b.x - body.at(0, 3)) < 0.05f);
+        past = std::max(past, float(body.at(0, 3)) - b.x);
+    }
+    std::printf("  the loose view swings %.3f m past\n", double(past));
+}
+
 // Gran Turismo 4's high chase view (view 20, which its replays put on): 6.5 m behind the car and 2.4 m above it, 9 degrees down,
 // the car drawn and heard from outside, the chase view's lens; looking back turns it half round.
 TEST(drive_camera_high_chase) {

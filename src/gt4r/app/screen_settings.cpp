@@ -12,6 +12,7 @@
 #include "gt4r/app/settings_vr.h"
 #include "gt4r/app/page.h"
 #include "gt4r/app/presence.h"
+#include "gt4r/app/scoreboard.h"
 #include "gt4r/app/updates.h"
 #include "gt4r/app/texture_dump.h"
 #include "gt4r/input/player_controls.h"
@@ -774,6 +775,12 @@ private:
                 a->config().set("online", "server", v);
                 a->save_config();
             });
+        }
+        if (app.disc() && app.disc()->info().specii) {
+            rows_.heading("Online scoreboard");
+            rows_.choice("Upload best laps", {"Off", "Ask after each race"}, Scoreboard::enabled(app), [a](size_t i) { Scoreboard::set_enabled(*a, i == 1); });
+            rows_.info("Your name there", Scoreboard::named(app) ? Scoreboard::player_name(app) + "  (set in Online battle)" : std::string("none yet: set it in Online battle"));
+            rows_.action("See the times", "gtmods.site", "open the page", [] { SDL_OpenURL("https://gtmods.site/gt4-re-specii/leaderboards"); });
         }
         updates_rows(app);
         rows_.heading("This app");

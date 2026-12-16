@@ -2,6 +2,9 @@
 
 #include "net/protocol.h"
 #include "net/socket.h"
+#include "net/rendezvous.h"
+
+#include <random>
 
 #include <algorithm>
 #include <cstring>
@@ -82,6 +85,8 @@ bool Discovery::host(bool loopback) {
         sockaddr_in a{};
         a.sin_family = AF_INET, a.sin_port = htons(u16(kDiscoveryPort + i)), a.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
         if (::bind(fd_, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0) {
+            std::random_device random;
+            instance_ = (u64(random()) << 32) | random();
             hosting_ = true;
             return true;
         }
@@ -134,12 +139,14 @@ void Discovery::receive(const Answer* answer) {
             w.u16_(answer->port);
             w.str(answer->name.substr(0, 32)), w.str(answer->disc.substr(0, 80));
             w.u8_(u8(answer->players)), w.u8_(u8(answer->limit)), w.u8_(answer->open ? 1 : 0);
+            gt3r::net::put_u64(w, instance_);
             ::sendto(fd_, reinterpret_cast<const char*>(w.data.data()), int(w.data.size()), 0, reinterpret_cast<const sockaddr*>(&from), len);
         } else if (!answer && type == kTell && nonce == nonce_) {
             FoundLobby f;
             const u16 port = r.u16_();
             f.name = r.str(), f.disc = r.str();
             f.players = r.u8_(), f.limit = r.u8_(), f.open = r.u8_() != 0;
+            if (r.remaining() >= 8) f.instance = gt3r::net::get_u64(r);
             if (!r.ok() || f.name.empty()) continue;
             char ip[64] = {};
             inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
@@ -160,6 +167,7 @@ void Discovery::poll(const Answer& answer) {
 void Discovery::poll() {
     if (!open() || hosting_) return;
     const double now = gt3r::net::now_ms();
+    found_.erase(std::remove_if(found_.begin(), found_.end(), [&](const FoundLobby& f) { return now - f.heard_ms > 4000; }), found_.end());
     if (now - asked_ms_ >= 1000) {
         asked_ms_ = now;
         const gt3r::net::Writer w = message(kAsk, nonce_);
@@ -182,6 +190,12 @@ std::vector<FoundLobby> Discovery::found() const {
     for (const FoundLobby& f : found_) {
         if (now - f.heard_ms > 4000) continue;
         // (this machine's own lobby answers on its network address too: one of them)
+        if (f.instance) {
+            const auto same = std::find_if(out.begin(), out.end(), [&](const FoundLobby& o) { return o.instance == f.instance; });
+            if (same == out.end()) out.push_back(f);
+            else if (same->address.rfind("127.", 0) == 0 && f.address.rfind("127.", 0) != 0) *same = f;
+            continue;
+        }
         const size_t colon = f.address.rfind(':');
         const bool local = f.address.rfind("127.", 0) == 0;
         const bool twice = std::any_of(found_.begin(), found_.end(), [&](const FoundLobby& o) {

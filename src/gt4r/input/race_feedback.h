@@ -52,7 +52,7 @@ struct FeedbackOptions {
 class RaceFeedback {
 public:
     // After each simulation step.
-    void step(const CarFeel& feel, float dt, bool specii = false);
+    void step(const CarFeel& feel, float dt);
     // Once a frame of `dt` seconds: sends what the steps since the last frame felt. Without a step for a tenth of a second
     // (a frame may be shorter than a step, or much longer) everything stops.
     void frame(gt3r::InputManager& input, int player, const FeedbackOptions& options, double dt);
@@ -69,7 +69,6 @@ public:
 private:
     gt3r::race::RumbleModel model_;
     CarFeel feel_;
-    bool specii_ = false;
     float jolt_ = 0;   // the steps' strongest impulse since the last frame
     static constexpr double kHold = 0.1;
     double age_ = 1e9; // seconds since the last step

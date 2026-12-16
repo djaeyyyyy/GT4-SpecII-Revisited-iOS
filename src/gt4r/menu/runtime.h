@@ -70,6 +70,13 @@ struct LiveWidget : script::Module {
         bool stop_at_home = false;
     };
     ModelTurn model_turn;
+    // GT4 Online's packing (packing.cpp): the size the widget was given, the one its children need, the one its box gave it
+    // last, and what its own children were last placed by.
+    struct Pack {
+        float natural[2] = {0, 0}, request[2] = {0, 0}, placed[2] = {-1, -1};
+        size_t seen = 0;
+    };
+    Pack pack;
 
     // The widgets of a layout, each child a member of its parent by name.
     static std::shared_ptr<LiveWidget> build(const Widget& layout, const std::shared_ptr<script::Module>& parent, Runtime* runtime = nullptr);
@@ -331,7 +338,8 @@ public:
     void note_input() { last_input_frame_ = frame_; } // (a key the menus did not see: a demonstration left with one)
     FileReader& reader() { return read_; }
     // The options as a text file under the data folder ("gt4r-options.txt"): written when the
-    // scripts apply or save them and when a project ends; read when the runtime is made.
+    // scripts apply or save them, when a page opened or closed with them changed, and when a project ends; read when the
+    // runtime is made.
     void save_options();
     void load_options();
     // Something the natives own for as long as the runtime lives.
@@ -380,6 +388,7 @@ private:
     FileReader read_;
     Config config_;
     bool saves_asked_ = false, autosave_due_ = false;
+    std::string options_kept_; // (the options as last written or read: save_options)
     bool warmed_ = false; // warm_while_idle has nothing more to do
     std::unique_ptr<GameState> game_;
     std::unique_ptr<script::Vm> vm_;

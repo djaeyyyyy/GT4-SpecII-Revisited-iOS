@@ -118,7 +118,7 @@ ProgramWalk walk_program(ByteSpan b) {
                 pc = a + 17;
             } else if (op == 0x08) {
                 if (a >= b.size()) break;
-                pc = size_t(s64(a) + std::int8_t(b[a]));
+                pc = mdls::jump8_target(a, b[a]);
             } else if (op == 0x09) {
                 if (a + 2 > b.size()) break;
                 pc = rel(a);

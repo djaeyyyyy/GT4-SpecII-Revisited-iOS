@@ -41,6 +41,11 @@ Header read_header(ByteSpan data);
 std::vector<size_t> find_model_sets(ByteSpan file);
 // Operand bytes of a draw-program command (-1: a branch, read by its own layout; -2: no such command).
 int command_operand_bytes(u8 op);
+// Where the short jump (0x08) whose operand byte is at `at` leads: forward, the byte without a sign. No model of the discs
+// has a byte of 128 or more (95,087 jumps of Spec II's), where the console would jump back (lb). Models made since do: eight
+// of the "PSP cars" patch for Spec II end their middle level of detail with a jump of 0x83 over the last one, to the
+// program's end; read with a sign four of them never end (the Furai's, both Corvette ZR1s', the RX-7 GT-Limited's).
+inline size_t jump8_target(size_t at, u8 operand) { return at + operand; }
 
 // What a model's draw program reads of its script's registers to place and blend its shapes: each matrix command by a
 // register (0x44 .. 0x4B but 0x47, once per register: the first on any path) with the program's matrix just before it (row

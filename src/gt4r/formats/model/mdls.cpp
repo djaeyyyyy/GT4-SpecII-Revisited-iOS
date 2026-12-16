@@ -149,7 +149,7 @@ void patch_program(Bytes& b, size_t start, ConvertStats& st, const Scene& scene,
                     size_t lo = SIZE_MAX, hi = 0;
                     for (u32 k = 0; k < n; ++k) lo = std::min(lo, size_t(s64(tab + 2 * k) + s16_at(d, tab + 2 * k)));
                     need(after, 1);
-                    if (b[after] == 0x08) need(after + 1, 1), hi = size_t(s64(after + 1) + std::int8_t(b[after + 1]));
+                    if (b[after] == 0x08) need(after + 1, 1), hi = jump8_target(after + 1, b[after + 1]);
                     else if (b[after] == 0x09) need(after + 1, 2), hi = size_t(s64(after + 1) + s16_at(d, after + 1));
                     if (hi > lo) inside.emplace_back(lo, hi);
                 }
@@ -189,7 +189,7 @@ void patch_program(Bytes& b, size_t start, ConvertStats& st, const Scene& scene,
             }
             if (op == 0x08) {
                 need(a, 1);
-                pc = size_t(s64(a) + std::int8_t(b[a]));
+                pc = jump8_target(a, b[a]);
                 continue;
             }
             if (op == 0x09) {
@@ -314,7 +314,7 @@ u32 relink_program(Bytes& b, size_t start) {
             } else if (op == kJump8) {
                 need(a, 1);
                 n = 2, ends = true;
-                work.push_back(size_t(s64(a) + std::int8_t(b[a])));
+                work.push_back(jump8_target(a, b[a]));
             } else if (op == kJump16) {
                 need(a, 2);
                 n = 3, ends = true;
@@ -369,7 +369,7 @@ u32 relink_program(Bytes& b, size_t start) {
             c.push_back(kSetC1), f32(op == kPlainFactors ? -0.0f : 0.0f);
         } else if (op == kJump8 || op == kJump16) {
             c.push_back(kJump16);
-            rel16(c.size(), op == kJump8 ? size_t(s64(a) + std::int8_t(b[a])) : size_t(s64(a) + s16_at(d, a)));
+            rel16(c.size(), op == kJump8 ? jump8_target(a, b[a]) : size_t(s64(a) + s16_at(d, a)));
         } else if (op == 0x06 || op == 0x4D || op == 0x07) {
             const size_t head = op == 0x07 ? 17 : 3, count = op == 0x07 ? b[a + 16] : b[a + 2];
             c.insert(c.end(), b.begin() + ptrdiff_t(pc), b.begin() + ptrdiff_t(a + head));
@@ -387,8 +387,9 @@ u32 relink_program(Bytes& b, size_t start) {
     return u32(base);
 }
 
-// Whether a path of the program reaches a factor command (0x56, 0x57).
-bool sets_factors(ByteSpan d, size_t start) {
+// Whether a path of the program reaches a command GTM1 has not, or reads otherwise: a factor command (0x56, 0x57), a short
+// jump of 128 bytes or more (jump8_target; GTM1's are signed).
+bool needs_relink(ByteSpan d, size_t start) {
     std::set<size_t> seen;
     std::vector<size_t> work{start};
     while (!work.empty()) {
@@ -398,6 +399,7 @@ bool sets_factors(ByteSpan d, size_t start) {
             const u8 op = d[pc];
             const size_t a = pc + 1;
             if (op == kDrawFactors || op == kPlainFactors) return true;
+            if (op == kJump8 && a < d.size() && d[a] >= 0x80) return true;
             if (op == 0x00) break;
             if (op == 0x06 || op == 0x4D) {
                 if (a + 3 > d.size()) break;
@@ -410,7 +412,7 @@ bool sets_factors(ByteSpan d, size_t start) {
                 pc = a + 17;
             } else if (op == kJump8) {
                 if (a >= d.size()) break;
-                pc = size_t(s64(a) + std::int8_t(d[a]));
+                pc = jump8_target(a, d[a]);
             } else if (op == kJump16) {
                 if (a + 2 > d.size()) break;
                 pc = size_t(s64(a) + s16_at(d, a));
@@ -796,9 +798,9 @@ Bytes to_gtm1(ByteSpan mdls, ConvertStats* stats, const Scene& scene) {
         }
     }
 
-    // The programs that switch the reflection factors, copied with GTM1's commands for them.
+    // The programs that switch the reflection factors or jump 128 bytes and more by a byte, copied with GTM1's commands for them.
     for (u32 i = 0; i < h.models; ++i)
-        if (programs[i] && wanted[i] && sets_factors(out, programs[i])) programs[i] = relink_program(out, programs[i]);
+        if (programs[i] && wanted[i] && needs_relink(out, programs[i])) programs[i] = relink_program(out, programs[i]);
 
     // The tables GTM1 keeps apart: the programs' offsets, a sphere per model (the model record's
     // centre and radius) and the shapes' offsets.
@@ -934,7 +936,7 @@ RegisterReads register_reads(ByteSpan set, u32 model, bool car_turns) {
             }
             if (op == 0x08) {
                 need(a, 1);
-                pc = size_t(s64(a) + std::int8_t(d[a]));
+                pc = jump8_target(a, d[a]);
                 continue;
             }
             if (op == 0x09) {
@@ -1012,7 +1014,7 @@ std::vector<u16> one_case_switches(ByteSpan set, u32 model) {
                 pc = a + 17;
             } else if (op == kJump8) {
                 if (a >= d.size()) break;
-                pc = size_t(s64(a) + std::int8_t(d[a]));
+                pc = jump8_target(a, d[a]);
             } else if (op == kJump16) {
                 if (a + 2 > d.size()) break;
                 pc = size_t(s64(a) + s16_at(d, a));

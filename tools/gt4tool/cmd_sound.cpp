@@ -15,7 +15,7 @@
 //   gt4tool sound <disc> race-tables                the program's tables that mix a race's sound
 //   gt4tool sound <disc> pass-wav <label> <out.wav> [km/h]   a car passing 10 m from a still camera,
 //                                                   mixed by the program's tables (5 s)
-//   gt4tool sound <disc> audit                     every car's engine/exhaust bank levels and playback normalization
+//   gt4tool sound <disc> audit                     every car's engine/exhaust banks and their layers' stored volumes
 //   gt4tool sound <disc> drive-wav <label> <out.wav> <rpm>[:<rpm>] <seconds> [incar|chase|other] [rpm per m/s]
 //                                                   the car driven flat out from the first revs to the
 //                                                   second (its speed the revs over the last number,
@@ -337,7 +337,6 @@ int car(Disc& disc, const Args& a) {
     if (a.size() < 3) return 0;
     audio::OfflineSound s;
     audio::CarSound sound(vfs, s.mixer());
-    sound.set_specii_audio(disc.info().specii);
     if (!sound.load(a[1])) {
         std::fprintf(stderr, "error: the car's engine sounds do not load\n");
         return 1;
@@ -357,15 +356,14 @@ int car(Disc& disc, const Args& a) {
 
 int audit_car_banks(Disc& disc) {
     gt3r::Vfs vfs(&disc.volume());
-    if (!disc.info().specii) std::fprintf(stderr, "warning: this disc is not identified as SpecII; showing raw banks without normalization\n");
     try {
         db::SpecDb db([&vfs](const std::string& p) { return vfs.read(p); }, [&vfs](const std::string& p) { return vfs.list_dir(p); });
-        std::printf("car\tid\tbank\tpath\tlayers\tmedian_raw\tpeak_raw\tmedian_playback\tpeak_playback\tscale\tstatus\n");
-        size_t banks = 0, missing = 0, quiet = 0;
+        std::printf("car\tid\tbank\tpath\tlayers\tmedian\tpeak\tstatus\n");
+        size_t banks = 0, missing = 0;
         for (const db::CarEntry& entry : db.cars()) {
             const audio::CarSoundFiles files = audio::car_sound_files(db, entry.label);
             if (files.engine.empty()) {
-                std::printf("%s\t0\t-\t-\t0\t0\t0\t0\t0\t1.000\tno-database-entry\n", entry.label.c_str());
+                std::printf("%s\t0\t-\t-\t0\t0\t0\tno-database-entry\n", entry.label.c_str());
                 continue;
             }
             for (const auto& named : {std::pair<const char*, const std::string*>("engine", &files.engine),
@@ -373,28 +371,26 @@ int audit_car_banks(Disc& disc) {
                 const auto data = vfs.read(*named.second);
                 if (!data) {
                     ++missing;
-                    std::printf("%s\t%d\t%s\t%s\t0\t0\t0\t0\t0\t1.000\tmissing\n", entry.label.c_str(), files.id, named.first,
+                    std::printf("%s\t%d\t%s\t%s\t0\t0\t0\tmissing\n", entry.label.c_str(), files.id, named.first,
                                 named.second->c_str());
                     continue;
                 }
                 try {
-                    gt3r::sound::EngineBank bank = audio::parse_engine_bank(*data);
-                    const auto raw = audio::engine_bank_gain_report(bank);
-                    const auto playback = disc.info().specii ? audio::normalize_specii_engine_bank(bank) : raw;
+                    std::vector<int> levels; // the layers' recorded volumes, the silent ones left out
+                    for (const auto& l : audio::parse_engine_bank(*data).layers)
+                        if (l.volume > 0) levels.push_back(l.volume);
+                    std::sort(levels.begin(), levels.end());
                     ++banks;
-                    if (raw.median_before > 0 && raw.median_before < 4000) ++quiet;
-                    std::printf("%s\t%d\t%s\t%s\t%zu\t%d\t%d\t%d\t%d\t%.3f\tok\n", entry.label.c_str(), files.id, named.first,
-                                named.second->c_str(), raw.positive_layers, raw.median_before, raw.peak_before, playback.median_after,
-                                playback.peak_after, double(playback.scale));
+                    std::printf("%s\t%d\t%s\t%s\t%zu\t%d\t%d\tok\n", entry.label.c_str(), files.id, named.first,
+                                named.second->c_str(), levels.size(), levels.empty() ? 0 : levels[levels.size() / 2], levels.empty() ? 0 : levels.back());
                 } catch (const std::exception& e) {
                     ++missing;
-                    std::printf("%s\t%d\t%s\t%s\t0\t0\t0\t0\t0\t1.000\tparse-error:%s\n", entry.label.c_str(), files.id,
+                    std::printf("%s\t%d\t%s\t%s\t0\t0\t0\tparse-error:%s\n", entry.label.c_str(), files.id,
                                 named.first, named.second->c_str(), e.what());
                 }
             }
         }
-        std::fprintf(stderr, "SpecII audio audit: %zu parsed banks, %zu quiet banks eligible for normalization, %zu missing or invalid banks\n", banks,
-                     quiet, missing);
+        std::fprintf(stderr, "Sound audit: %zu parsed banks, %zu missing or invalid banks\n", banks, missing);
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: cannot read car database: %s\n", e.what());
@@ -403,7 +399,7 @@ int audit_car_banks(Disc& disc) {
 }
 
 int race_tables(Disc& disc) {
-    const audio::RaceSoundTables t = audio::RaceSoundTables::from_core(disc.read_program(), disc.info().specii);
+    const audio::RaceSoundTables t = audio::RaceSoundTables::from_program(disc.program_image()->program, disc.info().specii);
     std::printf("gains %s, microphones %s, numbers %s\n", t.found_gains ? "found" : "not found", t.found_mics ? "found" : "not found",
                 t.found_params ? "found" : "not found");
     static const char* const kViews[] = {"in-car, its car", "in-car, others", "chase, its car", "chase, others", "other cameras"};
@@ -431,6 +427,11 @@ int race_tables(Disc& disc) {
                 double(p.roar_pitch_hi), double(p.roar_max));
     std::printf("gear whine: gain %.2f..%.2f at %.0f N m, pitch %.2f + %.5f per rad/s\n", double(p.whine_gain_lo), double(p.whine_gain_hi),
                 double(p.whine_torque), double(p.whine_pitch_lo), double(p.whine_pitch_rate));
+    if (t.specii)
+        for (int v = 0; v < audio::RaceSoundTables::kViews; ++v)
+            std::printf("gear whine by the Transmission volume, %s: off %.2f, quiet %.2f, normal %.2f, loud %.2f\n", kViews[v], double(t.whine_gain[0][size_t(v)]),
+                        double(t.whine_gain[1][size_t(v)]), double(t.whine_gain[2][size_t(v)]), double(t.whine_gain[3][size_t(v)]));
+    std::printf("another car's wake: x%.2f\n", double(p.wake));
     std::printf("levels: engine %.2f, exhaust %.2f, spool %.2f, blow-off %.2f; contacts x%.2f\n", double(p.engine_level), double(p.exhaust_level),
                 double(p.turbine_level), double(p.blowoff_scale), double(p.clash_scale));
     return 0;
@@ -441,10 +442,9 @@ int pass_wav(Disc& disc, const Args& a) {
     audio::OfflineSound s;
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc.read_program(), disc.info().specii);
+    mix->tables = audio::RaceSoundTables::from_program(disc.program_image()->program, disc.info().specii);
     mix->master = library->levels().level(int(audio::OutputMode::Stereo), sound::VolumeTable::Race) * 115.0f / 128.0f;
     audio::CarSound car(vfs, s.mixer(), &s.driver(), library);
-    car.set_specii_audio(disc.info().specii);
     car.set_mix(mix);
     if (!car.load(a[1])) {
         std::fprintf(stderr, "error: the car's engine sounds do not load\n");
@@ -477,10 +477,9 @@ int drive_wav(Disc& disc, const Args& a) {
     audio::OfflineSound s;
     auto library = std::make_shared<audio::SoundLibrary>(vfs);
     auto mix = std::make_shared<audio::RaceMix>();
-    mix->tables = audio::RaceSoundTables::from_core(disc.read_program(), disc.info().specii);
+    mix->tables = audio::RaceSoundTables::from_program(disc.program_image()->program, disc.info().specii);
     mix->master = library->levels().level(int(audio::OutputMode::Stereo), sound::VolumeTable::Race) * 115.0f / 128.0f;
     audio::CarSound car(vfs, s.mixer(), &s.driver(), library);
-    car.set_specii_audio(disc.info().specii);
     car.set_mix(mix);
     if (!car.load(a[1])) {
         std::fprintf(stderr, "error: the car's engine sounds do not load\n");

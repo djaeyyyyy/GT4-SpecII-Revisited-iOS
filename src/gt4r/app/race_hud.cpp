@@ -361,6 +361,7 @@ struct RaceHud::Impl {
     void draw_gear(const DisplayRect& box, const HudState& s);
     void draw_clutch(const DisplayRect& box, const HudState& s);
     void draw_small_parts(const HudState& s, bool driver);
+    void draw_steering(const HudState& s);
     void draw_shift_lamp(const HudState& s, bool driver);
     void draw_odometer(const HudState& s);
     void draw_bspec(const HudState& s, const std::string& help);
@@ -1141,6 +1142,19 @@ void RaceHud::Impl::draw_tires(const HudState& s, const DisplayPlace& place) {
     }
 }
 
+// The steering display (RaceSteeringDisplay, vf5 0x1CB990 in SCUS-97436): the picture of a steering wheel, 170 x 170 about
+// (320, 450), its lower part below the screen, turned a quarter for full lock, at 0x3EE00000 (0.4375) of the display.
+// (The original draws it four times between the last frame's angle and this one's, a blur; once here.)
+void RaceHud::Impl::draw_steering(const HudState& s) {
+    const Picture& p = picture("replay_sign_gtforce");
+    if (!p.texture || !s.steering || s.opacity <= 0) return;
+    const Rgba8 c = race::gs_color(kNeutral, s.opacity * 0.4375f);
+    SDL_SetTextureColorMod(p.texture, c.r, c.g, c.b);
+    SDL_SetTextureAlphaMod(p.texture, c.a);
+    const SDL_FRect at = to_ui({320 - p.w / 2, 450 - p.h / 2, p.w, p.h});
+    SDL_RenderTextureRotated(r, p.texture, nullptr, &at, double(std::clamp(*s.steering, -1.0f, 1.0f)) * 90, nullptr, SDL_FLIP_NONE);
+}
+
 void RaceHud::Impl::draw_small_parts(const HudState& s, bool driver) {
     const float o = s.opacity;
     const PanelForm form = driver ? PanelForm{0, 640, 320, 452, false} : panel_form(s);
@@ -1169,7 +1183,7 @@ void RaceHud::Impl::draw_small_parts(const HudState& s, bool driver) {
     }
     if (!driver) draw_shift_lamp(s, false);
     // The sideways G meter: its base, and its point moved along it (none side by side).
-    if (!form.side) {
+    if (!form.side && s.show_g_meter && !s.steering) {
         const DisplayRect base = draw_at("g_meter_base", {0, C, B, 214, 24, 2, u8(driver ? 2 : 1)}, kNeutral, o);
         const Picture& pt = picture("g_meter_point");
         if (pt.texture && base.w > 0) {
@@ -1522,6 +1536,7 @@ void RaceHud::draw(Ui& ui, const HudState& s) {
     }
     if (!s.tooltip.empty() && !s.replay) impl_->draw_tooltip(s.tooltip, s.opacity);
     if (!s.show_meter) return;
+    if (s.steering && !s.split) impl_->draw_steering(s);
     if (s.hybrid) impl_->draw_hybrid_panel(s);
     else if (s.driver_view) impl_->draw_driver_panel(s);
     else impl_->draw_chase_panel(s);

@@ -193,7 +193,14 @@ void install_race_natives(Runtime& rt, script::Module& menu) {
                 });
                 continue;
             }
-            o->property(n, [work, n] { return number(work().get(n)); }, [work, n](const Value& v) {
+            // The disc menu has six grid widgets. Keep the full race order in QuickWork
+            // and show the player in the final visible row when starting further back.
+            o->property(n, [work, n] {
+                const s32 value = work().get(n);
+                if (n == "numberOfEntries") return number(std::min<s32>(value, 6));
+                if (n == "playerGridNumber") return number(std::min<s32>(value, 5));
+                return number(value);
+            }, [work, n](const Value& v) {
                 work().set(n, v.kind == Kind::Int ? v.i : v.kind == Kind::Float ? s32(v.f) : s32(v.truthy()));
             });
         }
@@ -206,8 +213,9 @@ void install_race_natives(Runtime& rt, script::Module& menu) {
         o->property("raceLabel", [work] { return text(work().race_label); }, [work](const Value& v) { work().race_label = v.to_string().substr(0, 0x3F); });
         o->property("courseLabel", [work] { return text(work().course_label); });
         auto row = [work](Args a) -> const QuickRow* {
-            const s32 i = arg_int(a, 0, -1);
+            s32 i = arg_int(a, 0, -1);
             const QuickWork& w = work();
+            if (i == 5 && w.get("playerGridNumber") > 5) i = w.get("playerGridNumber");
             return i >= 0 && size_t(i) < w.rows.size() ? &w.rows[size_t(i)] : nullptr;
         };
         o->method("getGridCarName", [r, row](Vm& vm, const Value&, Args a) {

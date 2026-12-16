@@ -438,7 +438,10 @@ mdls::Palette palette(const std::vector<mdls::Bone>& bones, const std::map<std::
     for (const mdls::Bone& b : bones) size = std::max(size, b.index + 1);
     mdls::Palette p(size, Mat4::identity());
     for (const mdls::Bone& b : bones)
-        if (const auto it = nodes.find(b.name); it != nodes.end()) p[b.index] = b.inverse_bind * it->second;
+        // The file and game describe row vectors: p * inverse_bind * world. Mat4 stores
+        // their transposes and transforms column vectors, so the equivalent order is
+        // world * inverse_bind. Reversing this order bends animated meshes out of shape.
+        if (const auto it = nodes.find(b.name); it != nodes.end()) p[b.index] = it->second * b.inverse_bind;
     return p;
 }
 

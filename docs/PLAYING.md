@@ -100,7 +100,9 @@ With a manual gearbox, Settings → Controls also lets you bind a **Clutch** ped
 **Gear 7** gates. Gear gates step through the gearbox one shift at a time; selecting reverse uses the throttle to back up
 while Gear R is held. Gear controls are unbound by default. When a clutch is bound, the pedal controls the clutch's
 open, slipping and engaged states. The **Clutch starts to grip at** and **Clutch fully engaged at** sliders set the
-pedal's slipping range; without a clutch binding, GT4R operates the clutch for you. With a clutch bound and a manual
+pedal's slipping range; without a clutch binding, GT4R operates the clutch for you.
+The pedal works as in GT3 Revisited: pressed home it opens the clutch, let out it pulls the car away on the engine's torque,
+and the engine never stalls. With a clutch bound and a manual
 gearbox the race display shows how far the clutch is pressed in: a blue bar under the speed in *Gran Turismo 4*, and in
 *Prologue* the pedal monitor at the bottom left with a "C" box beside the brake and the throttle. Without a clutch binding
 the display is unchanged.
@@ -458,10 +460,13 @@ country = US                        ; JP, US, GB, DE, FR, IT, AU, KR, BE, NL, SE
 description = Voltra: electric cars from a mod.   ; the country page's line about it (default: the name)
 icon = images/voltra_icon.png       ; the country page's button, 128 x 84 (Arcade's at half its size)
 logo = images/voltra_logo.png       ; the dealer page's logo, 378 x 135 (also its tune shop's button)
+photos = images/voltra_a.png, images/voltra_b.png   ; Spec II's dealer page: up to 6 photos shown in turn, 960 x 450
 ```
 
 A maker the game has already is not a new one: its cars name it in `[car] maker`. The dealer page's moving picture at its top
-is left empty. A file with `type = electric` is not loaded: the game has no drive without an engine (its motors,
+is left empty; Spec II's dealer page has photos there instead: the file's `photos` (the middle of a picture of another shape),
+else the `[dealer] picture` of the maker's cars. Spec II's Prize Car Randomizer draws from your mods' cars too, and its
+status page counts them among the cars to own. A file with `type = electric` is not loaded: the game has no drive without an engine (its motors,
 the Priuses', the Insight's and the DN-X's, each work beside one; a car made from one of them keeps it), and a drive of
 ours would behave as no car of the game does; one gear and a curve of your own come closest.
 
@@ -506,8 +511,8 @@ stop on a pause, a replay, the menus and the end of a run.
 
 ## Racing others (Online battle)
 
-*Online battle* on the home screen, or Arcade's *Multi-LAN Race*, opens the online lobby: up to six copies of the game
-race each other, each player with their own car. Every copy needs a disc of the same region: the US and Korean releases
+*Online battle* on the home screen, or Arcade's *Multi-LAN Race*, opens the online lobby: up to 16 human players
+can race each other, with the host setting a lobby limit from 2 to 16. Every copy needs a disc of the same region: the US and Korean releases
 race each other, and the European, Japanese, Simplified Chinese and Traditional Chinese releases each race only their own
 (their cars handle differently). A modified copy, or a release the game has not been tested with, meets only the same files.
 Gran Turismo 4: Prologue has no such race. Leaving the lobby goes back to where it was opened.

@@ -37,3 +37,15 @@ curl 'https://gtmods.site/specii/api/v1/lobbies?disc=gt4'
 ```
 
 Do not proxy the API to the public website until the directory service is installed and the Nginx locations are enabled.
+
+## Best laps
+
+The game's online scoreboard sends a best lap here too (message 8, answered by 9), behind the same return-routability
+cookie. The directory keeps nothing of it: it posts the time to the website's server on the same machine
+(`GT4R_SCORES_URL`, by default `http://127.0.0.1:8090/api/v1/specii/times`) and sends the answer back. Both need the same
+secret, `GT4R_SCORES_KEY` here (`/etc/gt4r-directory.env`) and `SPECII_SCORES_KEY` there; without it every time is answered
+"not available now". Twenty times a minute are taken from one address. The traffic is not encrypted, so it carries no account
+and no password: players are told apart by their Online battle name,
+and a random number the game makes at its first upload lets the website refuse a banned game under any name.
+
+`python3 -m unittest discover server/gt4r-directory` runs its tests.

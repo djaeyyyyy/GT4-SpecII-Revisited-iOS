@@ -35,7 +35,8 @@ constexpr u32 kCarTable = 0, kWheelTable = 29, kWingTable = 30, kCourseTable = 0
 struct Database {
     Runtime* rt = nullptr;
     std::unique_ptr<db::SpecDb> db;
-    std::string language = "american"; // its name tables' (the menus' language)
+    std::string language = "american"; // its name tables' (the menus' language, or "american" when the disc has none in it)
+    std::string asked_language;        // the menus' language the database was opened for
     bool tried = false;
     std::vector<db::CarEntry> cars;
     std::map<std::string, size_t> by_label;

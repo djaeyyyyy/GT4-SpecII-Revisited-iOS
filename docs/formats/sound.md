@@ -489,11 +489,31 @@ sides' crossfaded levels).
 
 `gt4tool sound <disc> race-tables` prints the tables below from the disc's program;
 `gt4tool sound <disc> pass-wav <car> <out.wav> [km/h]` renders a car passing a still camera
-10 m away, mixed by them. `gt4tool sound <disc> audit` prints every car's engine and exhaust bank
-layer gains, both as stored and after the SpecII quiet-bank normalization. At runtime,
-`GT4R_SOUND_LOG=1` also logs each SpecII bank's ID, path, layer gain summary, race-table selection,
-and the target car's active bank layers and calculated mix levels every five seconds. The logging
-is disabled by default. `tests/test_sound_race.cpp` measures what is said here on renderings.
+10 m away, mixed by them. `gt4tool sound <disc> audit` prints every car's engine and exhaust bank with
+its layers' stored volumes. `tests/test_sound_race.cpp` measures what is said here on renderings.
+
+### Spec II's differences
+
+Spec II (v1.10, `SCUS_974.36`: the US Online Beta's program, patched at boot by the code in its `.plugin`
+section) mixes a race by the rules below but for this. Read from the program and, where ✔, seen in it running.
+
+- **No bank is made louder.** The layer player (0x532C88) is the same and takes the stored volumes as they are.
+  Many banks are stored at a volume of 1: such a car's sound is all in its other bank, on purpose.
+- **The exhaust's folder** ✔: the boot patch overwrites the eight names at 0x6F02B0 (`normal0` .. `turbo3`) with
+  `exh0` .. `exh3`, twice: a car plays `carsound/exh<muffler>/<id>`, turbo or not. The disc's `normalN` and
+  `turboN` folders are the Beta's leftovers and never read.
+- **The levels** (0x212CD8) ✔: while the load is under 0.10472 (0x3DD6774E) it counts as 0.5, and the exhaust's
+  last level is cleared before the step's mean is taken. Off the throttle the exhaust so rests at 2 of 127
+  (11 with the throttle open) and the engine barely moves. The hybrids' "silent under the idle" exit is patched out.
+- **The gains** are at 0x663800 ✔ (as floats 0x73F6E8): columns 0..15 are GT4's, 16..21 hold numbers of their own.
+- **The gearbox's whine** takes the column the Transmission volume option writes into the mix (0x27EAD8) ✔, not 4:
+  11 for normal (as the boot patch leaves it), 19 quiet, 25 loud (the next row's column 1; 0 for the last view) and 255
+  off (past the table). `main::game.setTransmissionVolume(0..3)`; the scripts keep it as `tm=` in the text of
+  `option.entrance_addr`.
+- **The numbers** (0x663AF8) are GT4's with the parts padded apart (`kSpecIIParams`), and the wind and the cabin
+  feel 0.8 of another car's wake. A second wind and cabin set follows; its selector (0x21CFC0) always gives the first.
+- **The cabin's rush** is a pair, `in_car_l` and `in_car_r`, played together at the one place and level.
+- **No landing** is heard (`on_bound`'s strength stays 0), and the `shift_change` note is never reached (0x205E00 gives 0).
 
 ### Per car, every step
 

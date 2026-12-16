@@ -49,6 +49,7 @@ struct RaceSoundOptions {
     bool replay_effects_on = true, replay_music_on = true;
     int replay_effects = 115, replay_music = 115; // a replay's
     OutputMode mode = OutputMode::Stereo;
+    int whine_volume = RaceSoundTables::kWhineNormal; // Spec II's Transmission volume: 0 off, 1 quiet, 2 normal, 3 loud
 };
 
 // The options of the game's record (menu::GameState::options: race_se, race_se_volume_raw, ...,
@@ -92,7 +93,7 @@ struct BspecOrderChime {
 class RaceSound {
 public:
     RaceSound(gt3r::Vfs& vfs, gt3r::VoiceMixer& mixer, SoundDriver& driver, std::shared_ptr<SoundLibrary> library, const RaceSoundTables& tables,
-              StreamPlayer music = {}, bool specii_audio = false);
+              StreamPlayer music = {});
     ~RaceSound();
     RaceSound(const RaceSound&) = delete;
     RaceSound& operator=(const RaceSound&) = delete;
@@ -228,7 +229,6 @@ private:
     std::shared_ptr<EngineBanks> banks_ = std::make_shared<EngineBanks>(); // the cars' banks, each read once
     StreamPlayer music_;
     std::shared_ptr<RaceMix> mix_;
-    bool specii_audio_ = false;
     RaceSoundOptions options_;
     RaceMusic kind_ = RaceMusic::Race;
     std::vector<std::unique_ptr<CarSound>> cars_;

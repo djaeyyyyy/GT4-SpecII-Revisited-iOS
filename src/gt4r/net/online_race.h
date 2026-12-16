@@ -26,6 +26,8 @@ struct RaceCar {
     bool automatic = true, asm_on = true, tcs_on = true, wheel_aid = false; // its owner's
     u8 driver = 0;       // sim::Entry::driver: 0 a pad, 1 and 2 the steering wheels
     u64 digest = 0;      // net::param_digest of the car (equal on every machine)
+    bool cpu = false;       // host-selected computer opponent
+    bool local_cpu = false; // this machine is the host and simulates this CPU car
 };
 
 // The race's rules, the host's (menu native getBattleSettingRace, 0x161F28: the 2-player battle's options).

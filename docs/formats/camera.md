@@ -254,6 +254,19 @@ eye):
 
 Looking back: heading + pi, pitch and roll negated; the sideways angle stays.
 
+### Spec II's views ✔
+
+Spec II's program (SCUS-97436 1.10) adds camera settings in its plugin section (0x68A480 ..). Its scripts keep them as the bits of
+`c=` in option.entrance_addr and hand each to the plugin: 1 `toggleBonnetCam`, 2 `toggleInteriorCam`, 4 `toggleGT3Cam` (the page's
+Loose Chase Camera), 8 `toggleRoofCam`; a new game has 8.
+
+- **The change-view button** (0x68ADB4): the in-car view, the chase view, then place 6 with Bonnet on, 7 with Roof, 18 with Interior
+  (and view 20 with `toggleRaisedCam`, which no script calls), and round again. Every car has 6 and 7; ten have no 18.
+- **The chase view's heading** (0x2063D8) is stepped as here above but with w += a h alone, and its spring's two numbers depend on
+  the player and on whether w turns the view toward the car's heading or away from it. They are bytes at 0x6635DA: 120 and 120 toward,
+  15 each away, then 15 and 15 toward, 15 and 15 away, after the plugin's writes (0x68C234, which spill over the away numbers, 120 in
+  the file). Loose: 30 and 10 toward, 10 and 15 away.
+
 ### High chase view (view 20) ✔
 
 View 20 is no place of the car's (0x37AC14 sends it to 0x37B918; mount 20 is unused on every car): the replays' ride-on camera

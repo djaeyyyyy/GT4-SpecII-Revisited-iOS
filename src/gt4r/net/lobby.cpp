@@ -55,6 +55,10 @@ Bytes encode_member(const Member& m, bool host) {
     if (m.choice) write_choice(w, *m.choice);
     // The host's tire rule after the rest (a reader that knows none stops before it): u8 'T', u16 the kinds allowed.
     if (host && m.limits.tires != kAllTires) w.u8_('T'), w.u16_(m.limits.tires);
+    // Preserve the existing host record byte-for-byte at the default cap. Older builds read the
+    // end of the record as-is; only a non-default cap needs the optional extension.
+    const int player_limit = std::clamp(m.player_limit, 2, kMaxLobbyPlayers);
+    if (host && player_limit != kMaxLobbyPlayers) w.u8_('P'), w.u8_(u8(player_limit));
     return w.data;
 }
 
@@ -88,7 +92,11 @@ std::optional<Member> decode_member(ByteSpan data) {
     } else if (r.ok() && r.remaining() > 0) {
         next = r.u8_();
     }
-    if (next == 'T' && (flags & 1)) m.limits.tires = u16(r.u16_() & kAllTires);
+    if (next == 'T' && (flags & 1)) {
+        m.limits.tires = u16(r.u16_() & kAllTires);
+        next = r.remaining() ? r.u8_() : 0;
+    }
+    if (next == 'P' && (flags & 1)) m.player_limit = std::clamp<int>(r.u8_(), 2, kMaxLobbyPlayers);
     if (!r.ok()) return std::nullopt;
     return m;
 }
@@ -140,6 +148,27 @@ void Lobby::change(const std::function<void(Member&)>& f) {
     publish();
 }
 
+void Lobby::set_cpu_cars(std::vector<CarChoice> cars) {
+    if (!host()) return;
+    if (cars.size() > size_t(gt3r::net::kMaxCpuCars)) cars.resize(size_t(gt3r::net::kMaxCpuCars));
+    cpu_cars_ = std::move(cars);
+    gt3r::net::Settings settings = session_.settings();
+    settings.cpu.clear();
+    settings.cpu.reserve(cpu_cars_.size());
+    for (size_t i = 0; i < cpu_cars_.size(); ++i) {
+        const CarChoice& choice = cpu_cars_[i];
+        gt3r::net::Settings::CpuCar cpu;
+        cpu.paint = choice.paint;
+        settings.cpu.push_back(cpu);
+        Member member;
+        member.account = "CPU " + std::to_string(i + 1);
+        member.choice = choice;
+        session_.set_cpu_car_info(int(i), encode_member(member, false));
+    }
+    settings.cpu_place = 0;
+    session_.set_settings(settings);
+}
+
 // The mod cars of others this disc lacks: their packages asked of their owners, once each.
 void Lobby::fetch_packages() {
     if (!wants_package || !on_package) return;
@@ -167,9 +196,9 @@ void Lobby::poll() {
     fetch_packages();
     if (!host()) return;
     // The host: no more players than the pages hold, none while the menus of this round are over.
-    while (count() > kMaxLobbyPlayers) {
+    while (count() > host_member().player_limit) {
         const u8 id = session_.players().back().id;
-        session_.kick(id, "the session is full");
+        session_.kick(id, "the host's player limit is full");
         if (session_.players().size() && session_.players().back().id == id) break; // (goes with its connection)
     }
     if (count() >= 2) alone_ = false;
@@ -228,6 +257,27 @@ void Lobby::on_event(const gt3r::net::Event& e) {
         race.round = round();
         if (e.laps > 0) race.rules.laps = e.laps;
         for (u8 id : e.grid) {
+            if (gt3r::net::is_cpu_id(id)) {
+                const int index = int(id - gt3r::net::kCpuId);
+                const Bytes* info = session_.car_info(id);
+                const std::optional<Member> member = info ? decode_member(*info) : std::nullopt;
+                if (!member || !member->choice) {
+                    LOG_WARN("Online: CPU car %d has no car", index + 1);
+                    continue;
+                }
+                const CarChoice& choice = *member->choice;
+                RaceCar car;
+                car.id = id;
+                car.player = "CPU " + std::to_string(index + 1);
+                car.label = choice.label, car.paint = choice.paint;
+                if (choice.garage) car.condition = choice.condition, car.equipment = choice.equipment;
+                if (build_car) car.equipment = build_car(choice, race.course);
+                car.automatic = choice.automatic, car.asm_on = choice.asm_on, car.tcs_on = choice.tcs_on;
+                car.wheel_aid = choice.wheel_aid, car.driver = choice.driver, car.digest = choice.digest;
+                car.cpu = true, car.local_cpu = session_.is_host();
+                race.cars.push_back(std::move(car));
+                continue;
+            }
             const auto it = members_.find(id);
             if (it == members_.end() || !it->second.choice) {
                 LOG_WARN("Online: player %u has no car", unsigned(id));

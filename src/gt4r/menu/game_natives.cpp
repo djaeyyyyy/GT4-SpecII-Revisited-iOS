@@ -175,7 +175,7 @@ static std::string database_language(const std::string& code) {
 
 db::SpecDb* Database::get(const RuntimeConfig& config) {
     const std::string want = database_language(rt ? rt->language() : config.language);
-    if (tried && (!db || want == language)) return db.get();
+    if (tried && (!db || want == asked_language)) return db.get();
     if (tried) { // (the language changed: the names again, and the showroom over the new database)
         by_label.clear();
         showroom_.reset();
@@ -198,8 +198,9 @@ db::SpecDb* Database::get(const RuntimeConfig& config) {
         const FolderLister list = config.list;
         // The names in the menus' language: Prologue (Japan) shows its cars' Japanese names
         // (CAR_NAME_japanese: "フェアレディ 240ZG '71"), the US disc the American ones.
-        language = want;
+        language = asked_language = want;
         db = std::make_unique<db::SpecDb>(rt->reader(), [list](const std::string& dir) { return list(!dir.empty() && dir.back() == '/' ? dir : dir + "/"); }, language);
+        language = db->language(); // (the American names where the disc has none in this language)
         db->set_names(names.makers, names.tuners, names.countries); // (a mod car's maker by its name; the mods' makers numbered after them)
         use_mod_makers(*this);
         cars = db->cars();
@@ -1106,6 +1107,18 @@ g.method("menuRef", [s](Vm&, const Value&, Args a) {
     // those values into option when the settings page is accepted. It is the same persistent
     // option block, not a separate script-only object.
     g.property("option3", [this] { return make_option3(); });
+    // Spec II's own (its plugin's): the gearbox whine's volume, 0 off, 1 quiet, 2 normal, 3 loud. Kept where its scripts
+    // keep it, "tm=" of option.entrance_addr, which the race's sound reads (audio::race_sound_options).
+    g.method("setTransmissionVolume", [s](Vm&, const Value&, Args a) {
+        if (a.empty()) return Value{};
+        const std::string volume = std::to_string(std::clamp(script::value_int(a[0]), 0, 3));
+        std::string all = s->option_text("entrance_addr");
+        const size_t at = all.rfind("tm=", 0) == 0 ? 0 : all.find(";tm=") == std::string::npos ? std::string::npos : all.find(";tm=") + 1;
+        if (at == std::string::npos) all += (all.empty() ? "tm=" : ";tm=") + volume;
+        else all.replace(at + 3, std::min(all.find(';', at), all.size()) - at - 3, volume);
+        s->options["entrance_addr"] = all;
+        return Value{};
+    });
     g.method("getOption", [this](Vm&, const Value&, Args) { return copy_option(); });
     g.method("setOption", [this](Vm&, const Value&, Args a) {
         if (!a.empty()) commit_option(a[0]);

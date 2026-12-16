@@ -20,8 +20,8 @@
 // A custom race: `page=custom` (or `race=<saved name>`) with `course=<label>`, `car`, `paint`, `mt`, `laps=<n>`, `place=<n>` (1
 // pole), `grid=<car>:<paint>/...` (the opponents), `fill=<level>` (drawn as Arcade draws them), `save=<name>`, `start`.
 //
-// The custom race (the list's first item): any course, the laps, the player's car, color and place, up to the course's field
-// (MCourseData.GetMaxCarNum) of opponents, each any car and color. It runs as Arcade's single race on its row sample_entry_6 (its
+// The custom race (the list's first item): any course, the laps, the player's car, color and place, up to 31 CPU opponents,
+// each any car and color (32 cars total). It runs as Arcade's single race on its row sample_entry_6 (its
 // start, tires and drivers; the game sets no skill per driver and no race has a catch-up), the entry table as doGame leaves it.
 // "Fill the grid like Arcade" draws the opponents with Arcade's own set_enemy_cars at a level of -10 .. 10. Saved under a name
 // in [quickrace_race<n>]; the last in [quickrace_custom].
@@ -31,9 +31,6 @@
 #include "gt4r/app/page.h"
 
 #include "base/log.h"
-#include "formats/course/ai_lines.h"
-#include "formats/course/course_file.h"
-#include "formats/course/road.h"
 #include "gt4r/formats/db/race_events.h"
 #include "gt4r/formats/db/race_labels.h"
 #include "gt4r/menu/game.h"
@@ -248,7 +245,7 @@ public:
         if (p.kind == Page::Custom) {
             line("Custom race", colors::kText);
             line(course_name(custom_.course), colors::kDim);
-            const int field = field_size(custom_.course);
+            const int field = gt3r::net::kMaxRaceCars;
             line(field <= 1 ? std::string("This course races one car.") : "Up to " + std::to_string(field) + " cars on this course.", colors::kDim);
             y += 8;
             line("The opponents drive as Arcade's single race has them: the game sets no skill per driver (Arcade's difficulty chooses which cars race). Fill the grid like Arcade draws them at a level, or choose each car.", colors::kDim);
@@ -505,7 +502,7 @@ private:
         if (custom_.course.empty() && !course_list_.empty()) custom_.course = course_list_.front();
         if (!cars_->find(custom_.car.label)) custom_.car = car_;
         fit_field();
-        if (custom_.opponents.empty() && field_size(custom_.course) > 1) fill_like_arcade(std::min(5, field_size(custom_.course) - 1));
+        if (custom_.opponents.empty() && field_size(custom_.course) > 1) fill_like_arcade(field_size(custom_.course) - 1);
         pages_.push_back({Page::Custom});
         keep_custom();
     }
@@ -514,39 +511,13 @@ private:
             if (e.kind == Kind::Arcade && e.course == label) return e.course_name;
         return label;
     }
-    // The course's supported field size (up to 32 on tracks with a usable racing line), the player's included.
+    // The custom race's field size (up to 32), the player's included.
     int field_size(const std::string& course) {
         if (course.empty()) return 1;
         if (const auto it = fields_.find(course); it != fields_.end()) return it->second;
-        int n = 0;
-        try {
-            if (app_.vfs())
-                if (const std::optional<Bytes> file = app_.vfs()->read(gt3r::course_file_path(*app_.vfs(), course))) {
-                    const gt3r::course::CourseFile parsed = gt3r::course::CourseFile::parse(*file);
-                    const int grid = int(gt3r::course::Road::parse(parsed.section(*file, gt3r::course::kSlotRoad)).grid.size());
-                    if (grid > 0) {
-                        const gt3r::ByteSpan line_data = parsed.section(*file, gt3r::course::kSlotAiLines);
-                        bool has_line = false;
-                        if (!line_data.empty())
-                            for (const gt3r::course::AiLine& line : gt3r::course::AiLines::parse(line_data).lines)
-                                has_line = has_line || !line.points.empty();
-                        n = has_line ? gt3r::net::kMaxRaceCars : std::min(grid, 8);
-                    }
-                }
-        } catch (const std::exception& e) {
-            LOG_WARN("Quick race: the course's field: %s", e.what());
-        }
-        if (n <= 0) {
-            try {
-                if (!probe_) probe_ = new_menus(app_);
-                script::Vm& vm = probe_->vm();
-                n = std::max(1, int(call(vm, "main::menu::MCourseData::GetMaxCarNum", {Value::string(course)}).as_float()));
-            } catch (const std::exception& e) {
-                LOG_WARN("Quick race: the course's fallback field: %s", e.what());
-                n = 1;
-            }
-        }
-        return fields_[course] = std::clamp(n, 1, gt3r::net::kMaxRaceCars);
+        // Custom Quick Race owns its grid and can place all 32 cars even when the original Arcade menu reports
+        // a smaller preset field for this course.
+        return fields_[course] = gt3r::net::kMaxRaceCars;
     }
     void fit_field() {
         const int most = field_size(custom_.course) - 1;

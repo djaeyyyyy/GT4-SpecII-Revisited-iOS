@@ -120,6 +120,7 @@ public:
     SplitRace(App& app, const Setup& setup) : setup_(setup) {
         customs_ = gt3r::race::load_custom_cameras(app.config()); // (the players' own cameras that are enabled, after the game's views)
         std::erase_if(customs_, [](const gt3r::race::CustomCamera& c) { return !c.enabled; });
+        if (app.disc() && app.disc()->info().specii) specii_ = race::SpecIICameras::from_options(setup.options);
         WorldSetup ws;
         ws.course = setup.course;
         ws.players = int(kPlayers);
@@ -232,6 +233,7 @@ public:
             const int mount = h.mount;
             h = Half{};
             h.mount = mount;
+            if (specii_) h.camera.set_specii(*specii_);
             h.camera.reset(world_->cars()[i]);
             begin_start_camera(i, false);
         }
@@ -341,6 +343,7 @@ public:
 
     void next_view(size_t i) {
         std::vector<int> views(std::begin(race::DriveCamera::kViews), std::end(race::DriveCamera::kViews));
+        if (specii_) views = race::DriveCamera::specii_views(*specii_);
         for (const gt3r::race::CustomCamera& c : customs_) views.push_back(race::DriveCamera::kCustom + c.id);
         size_t at = 0;
         for (size_t k = 0; k < views.size(); ++k)
@@ -480,6 +483,7 @@ public:
 private:
     // What a player's half keeps.
     std::vector<gt3r::race::CustomCamera> customs_;
+    std::optional<race::SpecIICameras> specii_; // (a Spec II disc's)
     struct Half {
         int mount = race::DriveCamera::kInCar;
         bool look_back = false;
@@ -568,7 +572,7 @@ private:
         }
         const int mount = replaying_ || race::DriveCamera::custom(h.mount) ? race::DriveCamera::kChase : h.mount;
         pose = h.camera.pose(c, body, world_->visual(i).mounts(), mount, h.look_back);
-        if (mount == race::DriveCamera::kRoof) pose.fov = race::shown_angle(pose.fov);
+        if (!race::DriveCamera::chase(mount) && !race::DriveCamera::in_car(mount)) pose.fov = race::shown_angle(pose.fov);
         return pose;
     }
     race::ViewPose half_pose(size_t i, bool blend) {
@@ -652,6 +656,8 @@ public:
                 return v ? *v : std::string();
             };
             setup_.view = {race::DriveCamera::of_option(text("view_type")), race::DriveCamera::of_option(text("view_type_2p"))};
+            if (app.disc() && app.disc()->info().specii)
+                for (int& v : setup_.view) v = race::DriveCamera::specii_first_view(race::SpecIICameras::from_options(setup_.options), race::DriveCamera::option(v), -1);
             const auto flag = [&](const char* name, bool otherwise) {
                 const auto it = setup_.options.find(name);
                 const s32* v = it == setup_.options.end() ? nullptr : std::get_if<s32>(&it->second);
@@ -781,6 +787,8 @@ public:
                 const menu::GameSettings::Display& d = settings_.display;
                 HudState& h = hud_state_[i];
                 h.show_map = d.map, h.show_time = d.time, h.show_lap = d.lap, h.show_position = d.position, h.show_meter = d.meter;
+                h.show_g_meter = d.g_meter;
+                if (!d.suggested_gear) h.suggested_gear = -1, h.suggested_blink = false;
                 h.replay_display = settings_.replay_display;
                 // (Under the results page the two displays are out but for their messages.)
                 hud_->draw(ui, h);

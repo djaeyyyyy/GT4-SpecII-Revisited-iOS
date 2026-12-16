@@ -67,17 +67,6 @@ CarSoundFiles car_sound_files(gt3r::Vfs& vfs, const std::string& car_label);
 // stored in the order of the table, each layer's size from the next sample in the data.
 gt3r::sound::EngineBank parse_engine_bank(ByteSpan file);
 
-// The Spec II disc's engine recordings have substantially different layer gains from car to
-// car. Report and normalize a quiet bank using the same rule as race playback.
-struct EngineBankGainReport {
-    size_t positive_layers = 0;
-    int median_before = 0, median_after = 0;
-    int peak_before = 0, peak_after = 0;
-    float scale = 1.0f;
-};
-EngineBankGainReport engine_bank_gain_report(const gt3r::sound::EngineBank& bank);
-EngineBankGainReport normalize_specii_engine_bank(gt3r::sound::EngineBank& bank);
-
 // A wheel's surface as the sounds tell surfaces apart (the game's surface index): the road's
 // material, or for a wet triangle (flags bit 1) 20 for materials 0 and 7, 21 for 1, 10, 11
 // and 12, 22 for 9.
@@ -195,6 +184,7 @@ struct RaceMix {
     RaceSoundTables tables = RaceSoundTables::flat();
     OutputMode mode = OutputMode::Stereo;
     float master = 1.0f; // the race's effects level: the option x the mix table's x any fade
+    int whine_volume = RaceSoundTables::kWhineNormal; // Spec II's Transmission volume option (RaceSoundTables::whine_gain)
 };
 
 SoundView sound_view(SoundListener::Kind kind, bool target);
@@ -232,8 +222,6 @@ public:
 
     // The race's tables and levels (flat ones until set).
     void set_mix(std::shared_ptr<const RaceMix> mix);
-    void set_specii_audio(bool enabled) { specii_audio_ = enabled; }
-    void set_diagnostic_label(std::string label) { diagnostic_label_ = std::move(label); }
 
     // One step: 1/60 s. `target`: the camera is this car's.
     void update(const CarSoundState& car, const SoundListener& listener, bool target);
@@ -293,20 +281,18 @@ private:
     std::shared_ptr<SoundLibrary> library_;
     std::shared_ptr<const RaceMix> mix_;
     CarSoundFiles files_;
-    std::string diagnostic_label_;
     LayerPlayer engine_, exhaust_, wind_;
     std::shared_ptr<EngineBanks> banks_;
-    bool wind_tried_ = false, resolved_ = false, specii_audio_ = false;
-    u32 diagnostic_steps_ = 0;
+    bool wind_tried_ = false, resolved_ = false;
     int engine_level_ = 0, exhaust_level_ = 0;
     race::ExhaustFlames flames_; // the afterfire's flames: the sound's moment and what the race draws
     u32 random_ = 0x2545F491;
     int heart_count_ = 0;
     float heart_phase_ = 0; // the heartbeat's phase (car + 0x788 for a car of category 3)
 
-    Effect turbine_fx_, whine_fx_, cabin_fx_, nitrous_fx_, blow_off_fx_, landing_fx_, backfire_fx_[2], clash_fx_[3], heartbeat_fx_;
+    Effect turbine_fx_, whine_fx_, cabin_fx_[2], nitrous_fx_, blow_off_fx_, landing_fx_, backfire_fx_[2], clash_fx_[3], heartbeat_fx_;
     std::array<Effect, kWheelNotes> wheel_fx_{};
-    Loop turbine_, whine_, cabin_, nitrous_;
+    Loop turbine_, whine_, cabin_[2], nitrous_; // (the cabin's: a pair in Spec II, else the first alone)
     gt3r::SurroundCue cue_[3], wheel_cue_[4]; // the engine's, the body's, the exhaust's places; each wheel's
     std::array<std::array<Loop, kWheelNotes>, 4> wheels_{};
     Report report_;

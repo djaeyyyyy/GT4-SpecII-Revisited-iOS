@@ -129,6 +129,7 @@ CarDatabase::CarDatabase(FileReader read, RuntimeConfig config) {
     try {
         d.db = std::make_unique<db::SpecDb>(read, [list](const std::string& dir) { return list ? list(!dir.empty() && dir.back() == '/' ? dir : dir + "/") : std::vector<std::string>{}; },
                                             d.language);
+        d.language = d.db->language();
     } catch (const std::exception& e) {
         error_ = std::string("This disc has no car database: ") + e.what();
         return;

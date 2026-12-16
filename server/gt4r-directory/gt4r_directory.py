@@ -14,11 +14,15 @@ import socketserver
 import struct
 import threading
 import time
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
 MAGIC = b"GT4D"
 VERSION = 1
-PUBLISH, WITHDRAW, BROWSE, ACK, LISTINGS, CHALLENGE, ERROR = range(1, 8)
+PUBLISH, WITHDRAW, BROWSE, ACK, LISTINGS, CHALLENGE, ERROR, SUBMIT_TIME, TIME_RESULT = range(1, 10)
+# A best lap's answer: kept, not faster than the player's own, refused (the text says why), or not taken now.
+TIME_SAVED, TIME_SLOWER, TIME_REFUSED, TIME_UNAVAILABLE = range(1, 5)
 PORT = int(os.environ.get("GT4R_DIRECTORY_PORT", "47632"))
 HTTP_HOST = os.environ.get("GT4R_API_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("GT4R_API_PORT", "8765"))
@@ -26,6 +30,10 @@ ALLOW_ORIGIN = os.environ.get("GT4R_API_ORIGIN", "https://gtmods.site")
 TTL = 20.0
 PAGE_SIZE = 8
 MAX_LOBBIES = 2000
+# The website's server on this machine, which keeps the best laps; without the key none are taken.
+SCORES_URL = os.environ.get("GT4R_SCORES_URL", "http://127.0.0.1:8090/api/v1/specii/times")
+SCORES_KEY = os.environ.get("GT4R_SCORES_KEY", "")
+TIMES_PER_MINUTE = 20
 
 
 def _string(value: str) -> bytes:
@@ -47,6 +55,9 @@ class Reader:
     def u8(self) -> int:
         return self.take(1)[0]
 
+    def u32(self) -> int:
+        return struct.unpack("<I", self.take(4))[0]
+
     def u16(self) -> int:
         return struct.unpack("<H", self.take(2))[0]
 
@@ -57,12 +68,33 @@ class Reader:
         return self.take(n).decode("utf-8", "replace")
 
 
+def post_time(entry: dict) -> tuple[int, int, str]:
+    """Hands a best lap to the website: the answer's kind, the time's place on its track (0: none) and a text."""
+    request = urllib.request.Request(SCORES_URL, json.dumps(entry).encode(), method="POST", headers={
+        "Content-Type": "application/json", "X-SpecII-Key": SCORES_KEY})
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            answer = json.load(response)
+        return (TIME_SAVED if answer["saved"] else TIME_SLOWER), min(int(answer["rank"]), 65535), ""
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 422):
+            try:
+                return TIME_REFUSED, 0, str(json.load(e)["error"])
+            except (ValueError, KeyError, TypeError):
+                return TIME_REFUSED, 0, "The time was refused"
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return TIME_UNAVAILABLE, 0, "The scoreboard is not available now"
+
+
 class Directory:
     def __init__(self):
         self.lock = threading.RLock()
         self.rows: dict[tuple[str, str], dict] = {}
         self.secret = secrets.token_bytes(32)
         self.rate: dict[str, tuple[float, int]] = {}
+        self.times_rate: dict[str, tuple[float, int]] = {}
+        self.posting = threading.BoundedSemaphore(4)  # best laps on their way to the website at once
 
     @staticmethod
     def _host(addr) -> str:
@@ -96,12 +128,37 @@ class Directory:
             self.rate = {k: v for k, v in self.rate.items() if now - v[0] < 60}
         return count > 30
 
+    def _times_limited(self, addr) -> bool:
+        key, now = self._host(addr), time.monotonic()
+        with self.lock:
+            then, count = self.times_rate.get(key, (now, 0))
+            if now - then >= 60:
+                then, count = now, 0
+            self.times_rate[key] = (then, count + 1)
+            if len(self.times_rate) > 8192:
+                self.times_rate = {k: v for k, v in self.times_rate.items() if now - v[0] < 60}
+        return count >= TIMES_PER_MINUTE
+
+    def _submit_time(self, r: Reader, addr) -> tuple[int, int, str]:
+        entry = {"player": r.string(32), "name": r.string(16).strip(), "disc": r.string(80), "course": r.string(40),
+                 "car": r.string(64), "time_ms": r.u32(), "version": r.string(40)}
+        if not SCORES_KEY:
+            return TIME_UNAVAILABLE, 0, "The scoreboard is not available now"
+        if self._times_limited(addr):
+            return TIME_UNAVAILABLE, 0, "Too many times sent: try again in a minute"
+        if not self.posting.acquire(blocking=False):
+            return TIME_UNAVAILABLE, 0, "The scoreboard is busy: try again"
+        try:
+            return post_time(entry)
+        finally:
+            self.posting.release()
+
     def handle(self, sock, data: bytes, addr):
         if len(data) < 14 or data[:4] != MAGIC or data[4] != VERSION:
             return
         kind = data[5]
         cookie = struct.unpack("<Q", data[6:14])[0]
-        if kind not in (PUBLISH, WITHDRAW, BROWSE):
+        if kind not in (PUBLISH, WITHDRAW, BROWSE, SUBMIT_TIME):
             return
         if self._limited(addr):
             return
@@ -119,14 +176,14 @@ class Directory:
                 track = r.string(80).strip()
                 track_name = r.string(96).strip()
                 count = r.u8()
-                if count < 1 or count > 6:
+                if count < 1 or count > 16:
                     raise ValueError("invalid player count")
                 players = []
                 for _ in range(count):
                     players.append({"name": r.string(32).strip(), "position": r.u8(), "lap": r.u8()})
                 limit = r.u8()
                 racing = bool(r.u8())
-                if not relay or len(code) < 4 or len(code) > 16 or not disc or not 1 <= limit <= 6:
+                if not relay or len(code) < 4 or len(code) > 16 or not disc or not 2 <= limit <= 16:
                     raise ValueError("invalid lobby")
                 key = (relay, code)
                 now = time.time()
@@ -144,6 +201,9 @@ class Directory:
                         oldest = min(self.rows, key=lambda k: self.rows[k]["updated"])
                         self.rows.pop(oldest, None)
                 self._reply(sock, addr, ACK, cookie)
+            elif kind == SUBMIT_TIME:
+                status, rank, text = self._submit_time(r, addr)
+                self._reply(sock, addr, TIME_RESULT, cookie, struct.pack("<BH", status, rank) + _string(text[:120]))
             elif kind == WITHDRAW:
                 relay, code = r.string(96).strip().lower(), r.string(16).strip().upper()
                 with self.lock:

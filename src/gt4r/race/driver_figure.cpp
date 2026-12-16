@@ -2,9 +2,7 @@
 
 #include "gt4r/formats/model/car_model.h"
 #include "gt4r/formats/model/mdls.h"
-#include "base/log.h"
 
-#include <cmath>
 #include <cstring>
 
 namespace gt4r::race {
@@ -136,7 +134,7 @@ void DriverFigure::skin() {
     mdls::Palette palette(slots, render::Mat4::identity());
     for (const mdls::Bone& b : models_.bones_)
         for (int n = 0; n < posture::kNodes; ++n)
-            if (b.name == posture::kNodeNames[n]) palette[b.index] = b.inverse_bind * node_matrix(skeleton_[n]);
+            if (b.name == posture::kNodeNames[n]) palette[b.index] = node_matrix(skeleton_[n]) * b.inverse_bind;
     // The figure as it stands (a car at rest, a straight with the wheel still): its geometry already made.
     const auto same = [](const mdls::Palette& a, const mdls::Palette& b) {
         if (a.size() != b.size()) return false;
@@ -168,7 +166,7 @@ void DriverFigure::add_items(std::vector<render::DrawItem>& items, const render:
         render::Mat4 at = node_matrix(skeleton_[p.node]);
         if (p.skinned) // by the bone's palette matrix: its vertices are the stored pose's
             for (const mdls::Bone& b : models_.bones_)
-                if (b.name == posture::kNodeNames[p.node]) at = b.inverse_bind * at;
+                if (b.name == posture::kNodeNames[p.node]) at = at * b.inverse_bind;
         items.push_back({models_.models_[i].get(), body * at, 0});
     }
 }

@@ -125,43 +125,6 @@ gt3r::sound::EngineBank parse_engine_bank(ByteSpan d) {
     return b;
 }
 
-EngineBankGainReport engine_bank_gain_report(const gt3r::sound::EngineBank& bank) {
-    EngineBankGainReport r;
-    std::vector<int> levels;
-    for (const auto& layer : bank.layers) {
-        if (layer.volume <= 0) continue;
-        levels.push_back(layer.volume);
-        r.peak_before = std::max(r.peak_before, int(layer.volume));
-    }
-    r.positive_layers = levels.size();
-    if (levels.empty()) return r;
-    std::sort(levels.begin(), levels.end());
-    r.median_before = levels[levels.size() / 2];
-    r.peak_after = r.peak_before;
-    r.median_after = r.median_before;
-    return r;
-}
-
-EngineBankGainReport normalize_specii_engine_bank(gt3r::sound::EngineBank& bank) {
-    EngineBankGainReport r = engine_bank_gain_report(bank);
-    constexpr int kQuietBankLimit = 4000, kReferenceLevel = 24000;
-    if (r.median_before <= 0 || r.median_before >= kQuietBankLimit) return r;
-    r.scale = float(kReferenceLevel) / float(r.median_before);
-    r.peak_after = 0;
-    std::vector<int> levels;
-    for (auto& layer : bank.layers) {
-        if (layer.volume > 0)
-            layer.volume = s16(std::clamp(std::lround(float(layer.volume) * r.scale), 1l, 32767l));
-        if (layer.volume > 0) {
-            levels.push_back(layer.volume);
-            r.peak_after = std::max(r.peak_after, int(layer.volume));
-        }
-    }
-    std::sort(levels.begin(), levels.end());
-    r.median_after = levels.empty() ? 0 : levels[levels.size() / 2];
-    return r;
-}
-
 // --- the mix ----------------------------------------------------------------------------
 
 namespace {
@@ -174,6 +137,7 @@ constexpr float kAhead = 1.25f, kHere = 0.01f;
 // A held note's level rises at once and falls by this much a step; a rise of less is topped up.
 constexpr float kFall = 0.05f, kRise = 0.025f;
 constexpr float kNoteThreshold = 0.001f; // a single note weaker than this is not played
+constexpr float kCoastingLoad = 0.10471976f; // Spec II: a load under this is off the throttle
 constexpr float kBackfire = 3.0f, kLandingGain = 2.5f;
 
 float lerp_clamped(float v, float lo, float hi, float at_lo, float at_hi) {
@@ -321,19 +285,7 @@ bool CarSound::load(int sound_id, int variant) {
             if (const auto it = banks_->find(path); it != banks_->end()) return it->second;
         std::shared_ptr<const gt3r::sound::EngineBank> b;
         try {
-            if (const auto d = vfs_.read(path)) {
-                gt3r::sound::EngineBank parsed = parse_engine_bank(*d);
-                const EngineBankGainReport raw = engine_bank_gain_report(parsed);
-                EngineBankGainReport final = raw;
-                // SpecII's replacement and untouched banks both contain quiet recordings; the
-                // old ID cutoff missed ordinary production cars (including several stock cars).
-                if (specii_audio_ && path != kWindBank) final = normalize_specii_engine_bank(parsed);
-                if (specii_audio_ && sound_log() && path != kWindBank)
-                    LOG_INFO("SpecII sound bank: car=%s id=%d path=%s layers=%zu median=%d->%d peak=%d->%d scale=%.3f",
-                             diagnostic_label_.empty() ? "?" : diagnostic_label_.c_str(), files_.id, path.c_str(), raw.positive_layers,
-                             raw.median_before, final.median_after, raw.peak_before, final.peak_after, double(final.scale));
-                b = std::make_shared<const gt3r::sound::EngineBank>(std::move(parsed));
-            }
+            if (const auto d = vfs_.read(path)) b = std::make_shared<const gt3r::sound::EngineBank>(parse_engine_bank(*d));
         } catch (const std::exception& e) {
             LOG_WARN("%s: %s", path.c_str(), e.what());
         }
@@ -369,7 +321,10 @@ void CarSound::resolve() {
     resolved_ = true;
     if (!effects_ || !library_) return;
     turbine_fx_ = effect("turbine"), whine_fx_ = effect("turbine2");
-    cabin_fx_ = effect("in_car"), nitrous_fx_ = effect("nos");
+    nitrous_fx_ = effect("nos");
+    // (Spec II's program asks for the pair, 0x273480; its disc has no "in_car")
+    if (mix_->tables.specii) cabin_fx_[0] = effect("in_car_l"), cabin_fx_[1] = effect("in_car_r");
+    else cabin_fx_[0] = effect("in_car");
     blow_off_fx_ = effect("b_off"), landing_fx_ = effect("on_bound");
     backfire_fx_[0] = effect("backfire"), backfire_fx_[1] = effect("backfire2");
     heartbeat_fx_ = effect("heartbeat");
@@ -467,14 +422,18 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
     behind(cue_[0], at_engine), behind(cue_[1], at_body), behind(cue_[2], at_exhaust);
 
     // The two banks' levels: each moves half way to its target every step.
-    if (!car.live || (car.hybrid && car.rpm < car.idle_rpm)) {
+    if (!car.live || (car.hybrid && car.rpm < car.idle_rpm && !t.specii)) {
         engine_level_ = exhaust_level_ = 0;
     } else if (car.engine_level >= 0 && car.exhaust_level >= 0) {
         engine_level_ = car.engine_level, exhaust_level_ = car.exhaust_level;
     } else {
         const float sum = car.torque_full + car.torque_friction;
         const float quiet = sum > 0 ? car.torque_friction / sum : 0.0f; // the throttle that just holds the revs
-        const float over = std::min(car.throttle, 1.0f) - quiet;
+        // Spec II (0x212D6C, as its plugin patches it): a load under 0.10472 counts as a half for both banks, and the
+        // exhaust's last level as none, so off the throttle the exhaust drops at once and the engine stays.
+        const bool coasting = t.specii && car.throttle < kCoastingLoad;
+        if (coasting) exhaust_level_ = 0;
+        const float over = (coasting ? 0.5f : std::min(car.throttle, 1.0f)) - quiet;
         float e = std::fabs(over) + quiet;
         if (car.clutch != 1) e *= 0.5f;
         if (car.hybrid) e *= 0.5f;
@@ -490,7 +449,7 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
 
     // The three layer players.
     const float speed = car.live ? car.speed : 0.0f;
-    const float wind = car.live ? std::min(k.wind_gain * car.drag * speed * speed * (1.0f - car.slipstream), k.wind_max) : 0.0f;
+    const float wind = car.live ? std::min(k.wind_gain * car.drag * speed * speed * (1.0f - k.wake * car.slipstream), k.wind_max) : 0.0f;
     const float wind_rpm = lerp_clamped(std::fabs(speed), k.wind_speed_lo, k.wind_speed_hi, k.wind_rpm_lo, k.wind_rpm_hi);
     report_.engine_gain = g_engine * gain(SoundChannel::Engine) * float(engine_level_) / 64.0f;
     report_.exhaust_gain = g_exhaust * gain(SoundChannel::Exhaust) * float(exhaust_level_) / 64.0f;
@@ -501,23 +460,6 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
     feed(wind_, wind_rpm, report_.wind_gain, at_engine, doppler);
     const bool mono = mode == OutputMode::Mono;
     engine_.step(&mixer_, mono, effects_), exhaust_.step(&mixer_, mono, effects_), wind_.step(&mixer_, mono, effects_);
-    if (sound_log() && specii_audio_ && target && !diagnostic_label_.empty() && (++diagnostic_steps_ % 300 == 0)) {
-        const auto slots = [&](const char* name, const LayerPlayer& player) {
-            const auto& bank = player.bank();
-            const auto& ss = player.slots();
-            LOG_INFO("SpecII sound live: car=%s id=%d %s rpm=%.0f input=%d/%d bank=%s layers=%d:%d vols=%d:%d slots=%d:%d/%d:%d gain=%.4f",
-                     diagnostic_label_.c_str(), files_.id, name, double(car.rpm), player.input().left, player.input().right,
-                     bank ? "loaded" : "missing", ss[0].layer, ss[1].layer,
-                     bank && ss[0].layer >= 0 && size_t(ss[0].layer) < bank->layers.size() ? bank->layers[size_t(ss[0].layer)].volume : 0,
-                     bank && ss[1].layer >= 0 && size_t(ss[1].layer) < bank->layers.size() ? bank->layers[size_t(ss[1].layer)].volume : 0,
-                     ss[0].left, ss[0].right, ss[1].left, ss[1].right, double(name[0] == 'e' ? report_.engine_gain : report_.exhaust_gain));
-        };
-        LOG_INFO("SpecII race mix: car=%s view=%d target=%d rpm=%.0f throttle=%.2f levels=%d/%d engine_gain=%.4f exhaust_gain=%.4f master=%.3f table=%.3f/%.3f",
-                 diagnostic_label_.c_str(), int(view), int(target), double(car.rpm), double(car.throttle), engine_level_, exhaust_level_,
-                 double(report_.engine_gain), double(report_.exhaust_gain), double(master), double(k.engine_level), double(k.exhaust_level));
-        slots("engine", engine_);
-        slots("exhaust", exhaust_);
-    }
     if (!effects_) return;
 
     // The turbo's spool and the gearbox's whine, at the engine.
@@ -533,17 +475,17 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
             level = k.whine_gain_lo + (k.whine_gain_hi - k.whine_gain_lo) * x;
             pitch = k.whine_pitch_lo + k.whine_pitch_rate * std::fabs(car.shaft_speed);
         }
-        report_.whine = g_engine * gain(SoundChannel::GearWhine) * level;
+        report_.whine = g_engine * t.gear_whine_gain(view, mix.whine_volume) * level;
         send(whine_, whine_fx_, report_.whine, at_engine, doppler * pitch);
     }
 
     // The cabin's rush and nitrous, at the body.
     {
-        const float level = car.live ? std::min(k.incar_gain * car.drag * speed * speed * (1.0f - car.cabin_wake), k.incar_max) : 0.0f;
+        const float level = car.live ? std::min(k.incar_gain * car.drag * speed * speed * (1.0f - k.wake * car.cabin_wake), k.incar_max) : 0.0f;
         const float pitch = lerp_clamped(std::fabs(speed), k.incar_speed_lo, k.incar_speed_hi, k.incar_pitch_lo, k.incar_pitch_hi);
         const float rush = g_body * gain(SoundChannel::InCar) * level;
-        report_.cabin = t.prologue ? rush : ease(cabin_, rush);
-        send(cabin_, cabin_fx_, report_.cabin, at_body, doppler * pitch);
+        report_.cabin = t.prologue ? rush : ease(cabin_[0], rush);
+        for (int i = 0; i < 2; ++i) send(cabin_[i], cabin_fx_[i], report_.cabin, at_body, doppler * pitch);
         const float flowing = !t.prologue && view == SoundView::InCarTarget && car.live && car.nitrous ? 1.0f : 0.0f;
         send(nitrous_, nitrous_fx_, ease(nitrous_, g_body * flowing), at_body, 1.0f);
     }
@@ -612,7 +554,7 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
             if (view == SoundView::InCarTarget) play_once(heartbeat_fx_, x * 0.4f + 0.6f, g_body, at_body);
         }
     }
-    if (view == SoundView::InCarTarget) {
+    if (view == SoundView::InCarTarget && !t.specii) { // (Spec II never sets the landing's strength)
         float landing = 0;
         for (const WheelSoundState& wheel : car.wheels) {
             const int s = wheel.surface;
@@ -650,7 +592,7 @@ void CarSound::stop_loops() {
         if (l.id) effects_->note_off(l.id);
         l = Loop{};
     };
-    off(turbine_), off(whine_), off(cabin_), off(nitrous_);
+    off(turbine_), off(whine_), off(cabin_[0]), off(cabin_[1]), off(nitrous_);
     for (auto& wheel : wheels_)
         for (Loop& l : wheel) off(l);
 }

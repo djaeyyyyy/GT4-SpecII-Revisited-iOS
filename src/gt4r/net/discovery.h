@@ -5,6 +5,7 @@
 // lobby and the port to join. Nothing leaves the local network, and nothing is sent but the answer to a question.
 
 #include "gt4r/base/types.h"
+#include "net/protocol.h"
 
 #include <string>
 #include <vector>
@@ -20,8 +21,9 @@ struct FoundLobby {
     std::string address; // "192.168.1.5:47634", to join
     std::string name;    // the host's
     std::string disc;    // its disc's id (net::online_disc)
-    int players = 0, limit = 6;
+    int players = 0, limit = gt3r::net::kMaxPlayers;
     bool open = true;    // not racing
+    u64 instance = 0; // shared by every interface advertising this host session
     double heard_ms = 0; // its last answer (gt3r::net::now_ms)
 };
 
@@ -44,7 +46,7 @@ public:
     struct Answer {
         u16 port = kLanPort;
         std::string name, disc;
-        int players = 1, limit = 6;
+        int players = 1, limit = gt3r::net::kMaxPlayers;
         bool open = true;
     };
     // Each frame: the host's answers; the guest's questions (one a second) and what came back.
@@ -67,6 +69,7 @@ private:
     bool loopback_ = false, hosting_ = false;
     double asked_ms_ = -1e9;
     u32 nonce_ = 0;
+    u64 instance_ = 0;
     std::vector<FoundLobby> found_;
 };
 

@@ -20,9 +20,10 @@ constexpr float kMostImpulse = 60000;   // N s: more than any hit between two ca
 
 NetField::NetField(sim::Session& race, std::vector<CarInfo> cars, size_t ours) : race_(&race), ours_(ours) {
     cars_.resize(cars.size());
+    history_.resize(cars.size());
     for (size_t i = 0; i < cars.size(); ++i) {
         cars_[i].info = std::move(cars[i]);
-        if (i == ours_) continue;
+        if (i == ours_ || cars_[i].info.local) continue;
         race_->set_posed(i, true);
         cars_[i].remote.attach(race_->solo(i));
         cars_[i].check.set_car(cars_[i].info.top_speed > 0 ? cars_[i].info.top_speed : 150.0f);
@@ -41,7 +42,7 @@ void NetField::before_step(s64 clock) {
     apply_hits(clock);
     for (size_t i = 0; i < cars_.size(); ++i) {
         Car& c = cars_[i];
-        if (i == ours_ || c.gone) continue;
+        if ((i == ours_ || c.info.local) || c.gone) continue;
         c.remote.set_surroundings(race_->slipstream(i), race_->line_heading(i), race_->line_mode(i), race_->record(i).time_scale);
         if (const sim::Session* s = c.remote.predict(clock + kClockPerStep)) {
             race_->pose(i, *s);
@@ -54,40 +55,59 @@ void NetField::before_step(s64 clock) {
 void NetField::after_step(s64 clock) {
     hits_.clear();
     for (const sim::Session::CarContact& k : race_->car_contacts()) {
-        const bool struck = size_t(k.struck) == ours_, striker = size_t(k.striker) == ours_;
+        if (k.struck < 0 || k.striker < 0 || size_t(k.struck) >= cars_.size() || size_t(k.striker) >= cars_.size()) continue;
+        const bool struck = size_t(k.struck) == ours_ || cars_[size_t(k.struck)].info.local;
+        const bool striker = size_t(k.striker) == ours_ || cars_[size_t(k.striker)].info.local;
         if (struck == striker) continue;
+        const size_t from = size_t(struck ? k.struck : k.striker);
         const size_t other = size_t(struck ? k.striker : k.struck);
         if (other >= cars_.size()) continue;
         cars_[other].contact = clock;
         const float sign = struck ? -1.0f : 1.0f; // (the impulse the other car took)
-        hits_.push_back({other, {tick_ + 1, k.x, k.z, sign * k.jx, sign * k.jz}});
+        hits_.push_back({from, other, {history_[from].tick + 1, k.x, k.z, sign * k.jx, sign * k.jz}});
         ++hits_sent_;
     }
 }
 
 CarSnapshot NetField::state(const race::CarInput& input, s64 clock, int laps) {
-    std::copy_backward(inputs_, inputs_ + gt3r::net::kInputHistory - 1, inputs_ + gt3r::net::kInputHistory);
+    const size_t car = ours_;
+    History& h = history_[car];
+    std::copy_backward(h.inputs, h.inputs + gt3r::net::kInputHistory - 1, h.inputs + gt3r::net::kInputHistory);
     const gt3r::sim::exact::Car& rec = race_->record(ours_);
     if (rec.control != 0) { // (the computer drives it: what he did with the pedals)
         race::CarInput c;
         c.computer = true, c.throttle = rec.throttle_pedal.host(), c.brake = rec.brake_pedal.host(), c.reverse = rec.reverse_req != 0;
-        inputs_[0] = pad_input(c);
-    } else inputs_[0] = pad_input(input);
-    input_count_ = std::min(input_count_ + 1, gt3r::net::kInputHistory);
-    const CarInfo& me = cars_[ours_].info;
-    CarSnapshot s = make_snapshot(*race_, ours_, car_entry(*race_, ours_, me.asm_on, me.tcs_on), ++tick_, s32(clock), laps, inputs_, input_count_);
+        h.inputs[0] = pad_input(c);
+    } else h.inputs[0] = pad_input(input);
+    h.input_count = std::min(h.input_count + 1, gt3r::net::kInputHistory);
+    return state(car, clock, laps);
+}
+
+CarSnapshot NetField::state(size_t car, s64 clock, int laps) {
+    if (car >= cars_.size()) return {};
+    History& h = history_[car];
+    if (car != ours_) {
+        std::copy_backward(h.inputs, h.inputs + gt3r::net::kInputHistory - 1, h.inputs + gt3r::net::kInputHistory);
+        const gt3r::sim::exact::Car& rec = race_->record(car);
+        race::CarInput c;
+        c.computer = true, c.throttle = rec.throttle_pedal.host(), c.brake = rec.brake_pedal.host(), c.reverse = rec.reverse_req != 0;
+        h.inputs[0] = pad_input(c);
+        h.input_count = std::min(h.input_count + 1, gt3r::net::kInputHistory);
+    }
+    const CarInfo& me = cars_[car].info;
+    CarSnapshot s = make_snapshot(*race_, car, car_entry(*race_, car, me.asm_on, me.tcs_on), ++h.tick, s32(clock), laps, h.inputs, h.input_count);
     s.player = me.id;
     // Put somewhere else than its own motion took it (a pit stop's box, 0x363560): no teleport to the others' checks.
     const Vec3 at{s.state.position.x, s.state.position.y, s.state.position.z}, v{s.state.velocity.x, s.state.velocity.y, s.state.velocity.z};
-    if (placed_ && std::hypot(at.x - place_.x - velocity_.x / 60, at.z - place_.z - velocity_.z / 60) > 3.0f) respawn_ = 30;
-    placed_ = true, place_ = at, velocity_ = v;
-    s.respawned = respawn_ > 0;
-    if (respawn_ > 0) --respawn_;
+    if (h.placed && std::hypot(at.x - h.place.x - h.velocity.x / 60, at.z - h.place.z - h.velocity.z / 60) > 3.0f) h.respawn = 30;
+    h.placed = true, h.place = at, h.velocity = v;
+    s.respawned = h.respawn > 0;
+    if (h.respawn > 0) --h.respawn;
     return s;
 }
 
 void NetField::receive(size_t car, CarSnapshot s, s64 clock) {
-    if (car >= cars_.size() || car == ours_ || cars_[car].gone) return;
+    if (car >= cars_.size() || car == ours_ || cars_[car].info.local || cars_[car].gone) return;
     Car& c = cars_[car];
     if (c.remote.has() && s.tick <= c.remote.latest().tick) return;
     if (!sane(s, race_->spec(car).gears())) return;
@@ -102,13 +122,13 @@ void NetField::receive(size_t car, CarSnapshot s, s64 clock) {
 }
 
 void NetField::add_service(size_t car, const std::vector<ServiceEvent>& events, s64 clock) {
-    if (car >= cars_.size() || car == ours_ || cars_[car].gone) return;
+    if (car >= cars_.size() || car == ours_ || cars_[car].info.local || cars_[car].gone) return;
     cars_[car].remote.add_service(events, clock);
 }
 
 void NetField::set_tire_change(const std::function<void(sim::Session& solo, RemoteCar& car)>& make) {
     for (size_t i = 0; i < cars_.size(); ++i)
-        if (i != ours_ && make && cars_[i].remote.car()) make(*cars_[i].remote.car(), cars_[i].remote);
+        if (i != ours_ && !cars_[i].info.local && make && cars_[i].remote.car()) make(*cars_[i].remote.car(), cars_[i].remote);
 }
 
 std::function<void(sim::Session& solo, RemoteCar& car)> tire_change_on(db::SpecDb& db, const sim::Program& program, sim::FileReader read) {
@@ -120,10 +140,10 @@ std::function<void(sim::Session& solo, RemoteCar& car)> tire_change_on(db::SpecD
     };
 }
 
-void NetField::take_hit(size_t car, const Hit& hit, s64 clock) {
-    if (car >= cars_.size() || car == ours_) return;
+void NetField::take_hit(size_t car, const Hit& hit, s64 clock, size_t target) {
+    if (car >= cars_.size() || target >= cars_.size() || car == target || (target != ours_ && !cars_[target].info.local)) return;
     cars_[car].reported = clock;
-    if (waiting_.size() < 64) waiting_.push_back({car, hit, clock + kHitWait});
+    if (waiting_.size() < 64) waiting_.push_back({car, target, hit, clock + kHitWait});
 }
 
 void NetField::apply_hits(s64 clock) {
@@ -136,14 +156,16 @@ void NetField::apply_hits(s64 clock) {
         waiting_.erase(waiting_.begin() + std::ptrdiff_t(k));
         const Car& c = cars_[w.car];
         const Hit& h = w.hit;
-        if (c.ghost || c.gone || c.contact >= clock - kContactWindow) continue;
+        const Car& target = cars_[w.target];
+        if (c.ghost || c.gone || c.contact >= clock - kContactWindow || target.gone || target.finished) continue;
         const float j = std::hypot(h.jx, h.jz);
         if (!(j > 0) || !std::isfinite(j) || !std::isfinite(h.point_x) || !std::isfinite(h.point_z)) continue;
-        const Vec3 at = race_->cars()[ours_].position;
+        const Vec3 at = race_->cars()[w.target].position;
         if (std::hypot(h.point_x - at.x, h.point_z - at.z) > 15.0f) continue; // (nowhere near our car)
         const float f = j > kMostImpulse ? kMostImpulse / j : 1.0f;
         // (the arm the point had to our car when it was met: the car has moved on since)
-        race_->apply_impulse(ours_, h.point_x + velocity_.x * float(kHitWait) / 3000.0f, h.point_z + velocity_.z * float(kHitWait) / 3000.0f, h.jx * f, h.jz * f);
+        const Vec3 velocity = history_[w.target].velocity;
+        race_->apply_impulse(w.target, h.point_x + velocity.x * float(kHitWait) / 3000.0f, h.point_z + velocity.z * float(kHitWait) / 3000.0f, h.jx * f, h.jz * f);
         ++hits_applied_;
     }
 }
@@ -172,7 +194,7 @@ void NetField::set_finished(size_t car) {
 void NetField::update_ghosts(s64 clock) {
     for (size_t i = 0; i < cars_.size(); ++i) {
         Car& c = cars_[i];
-        if (i == ours_) continue;
+        if (i == ours_ || c.info.local) { c.ghost = false; race_->set_ghost(i, false); continue; }
         const bool no_state = !c.remote.has();
         c.why = c.gone ? "left the race" : c.finished || cars_[ours_].finished ? "finished" : no_state ? "no state yet" : c.late ? "round trip above the lobby's limit" :
                 clock < kStartGhost ? "the start" : c.lapped ? "a lap apart" : "";

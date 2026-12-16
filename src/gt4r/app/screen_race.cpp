@@ -32,6 +32,7 @@
 #include "gt4r/app/race_hud_prologue.h"
 #include "gt4r/app/race_online_ui.h"
 #include "gt4r/app/race_world.h"
+#include "gt4r/app/scoreboard.h"
 #include "gt4r/app/world_record.h"
 #include "gt4r/app/race_vr.h"
 #include "gt4r/audio/app_sound.h"
@@ -271,7 +272,7 @@ Setup setup_from_env() {
         else if (k == "car") s.car = v;
         else if (k == "cars") s.cars = std::clamp(std::atoi(v.c_str()), 1, 16);
         else if (k == "view") {
-            s.view = v == "in" ? race::DriveCamera::kInCar : v == "roof" ? race::DriveCamera::kRoof : race::DriveCamera::kChase;
+            s.view = v == "in" ? race::DriveCamera::kInCar : v == "roof" ? race::DriveCamera::kRoof : v == "specii-roof" ? race::DriveCamera::kSpecIIRoof : v == "interior" ? race::DriveCamera::kInterior : race::DriveCamera::kChase;
             if (v == "back") s.look_back = true;
             if (v == "tv") s.view = kTvView;
             if (!v.empty() && std::isdigit(static_cast<unsigned char>(v[0]))) s.view = std::atoi(v.c_str());
@@ -304,6 +305,7 @@ Setup setup_from_env() {
         else if (k == "wheel") s.wheel = v;
         else if (k == "hud") s.hud = v != "0";
         else if (k == "replay") s.replay = std::max(0, std::atoi(v.c_str()));
+        else if (k == "cams") s.options["entrance_addr"] = "c=" + std::string(v); // (Spec II's camera settings, race::SpecIICameras)
         else if (k == "photo") s.photo_pause = v != "0";
         else if (k == "check") s.check_replay = v != "0";
         else if (k == "smoke") s.smoke = v != "0";
@@ -860,7 +862,7 @@ public:
             if (setup.online && i > 0) { // (its owner's gearbox, aids and condition)
                 const net::RaceCar& c = setup.online->cars[setup.online_order[size_t(i)]];
                 e.automatic = c.automatic, e.asm_on = c.asm_on, e.tcs_on = c.tcs_on, e.wheel_aid = c.wheel_aid, e.driver = c.driver, e.condition = c.condition, e.wing = c.wing;
-                e.remote = true;
+                e.remote = !c.local_cpu;
             }
             ws.entries.push_back(e);
         }
@@ -911,6 +913,8 @@ public:
             goal_v_ = r.gtrw && r.goal_v > 0 && r.goal_v < r.length - 1 ? r.goal_v : -1;
             gt3_road_ = r.gtrw != nullptr;
             camera_.set_prologue(gt3_road_);
+            if (disc_ && disc_->info().specii) specii_ = race::SpecIICameras::from_options(setup.options), camera_.set_specii(*specii_),
+                                                  gauge_mode_ = race::specii_setting(setup.options, "g").value_or(-1);
             if (gt3_road_ && app.disc()) try { // (Prologue's camera on a finished license test)
                     const sim::Program program = sim::Program::load(*app.disc());
                     const auto real = [&](u32 at) { return std::bit_cast<float>(program.w(at)); };
@@ -2607,6 +2611,10 @@ public:
         // A replay's meters: the driver's panel on the car's in-car place alone, the small panel on its other places and on the
         // course's cameras (race_display.md "The meters").
         h.driver_view = car_view() || (viewing() && !gt3_road_ && view_.ride_on() && view_.mount() == race::DriveCamera::kInCar);
+        // Spec II's Race Gauge Mode ("g=": toggleGaugeMode 0x68C030 puts one answer in place of the view's, 0x238000).
+        if (gauge_mode_ >= 0) h.driver_view = gauge_mode_ == 0;
+        // The player's steering, for the steering display (kept only where the options have it on).
+        h.steering = h.replay || watched_ || shown_car != 0 || inputs_.empty() ? std::nullopt : std::optional<float>(inputs_[0].steer);
         // A hybrid's panel in place of either (0x3A1970's layout 4), outside replays (and B-spec's own display).
         h.hybrid = !h.replay && world_->gt4_hybrid(shown_car, h.hybrid_flags, h.hybrid_store, h.hybrid_mileage, h.hybrid_fuel, h.hybrid_lamp);
         h.hybrid_brake = h.hybrid && h.signs[1] != 0;
@@ -2884,6 +2892,11 @@ public:
         }
         using race::DriveCamera;
         std::vector<int> views(std::begin(DriveCamera::kViews), std::end(DriveCamera::kViews));
+        if (specii_) {
+            views = DriveCamera::specii_views(*specii_);
+            const std::vector<race::CameraMount>& mounts = world_->visual(0).mounts(); // (a few cars have no interior place)
+            std::erase_if(views, [&](int v) { return v == DriveCamera::kInterior && (size_t(v) >= mounts.size() || mounts[size_t(v)].flags == 0); });
+        }
         if (gt3_road_) views.assign(std::begin(DriveCamera::kPrologueViews), std::end(DriveCamera::kPrologueViews));
         if (all_views_) {
             views = {DriveCamera::kInCar, DriveCamera::kInCarNoMirror, DriveCamera::kBumper, DriveCamera::kChase, DriveCamera::kFarChase, gt3_road_ ? DriveCamera::kHighChase : DriveCamera::kRoof};
@@ -4077,6 +4090,8 @@ private:
     bool event_to_best_ = false; // the lap line's gap is to the best lap's time
     int split_gap_car_ = -1; // the car the gap is to (its picture beside it)
     int mount_ = race::DriveCamera::kChase;
+    std::optional<race::SpecIICameras> specii_; // (a Spec II disc's)
+    int gauge_mode_ = -1; // Spec II's Race Gauge Mode: -1 by the view, 0 always the dials, 1 always the small panel
     std::vector<gt3r::race::CustomCamera> customs_; // the player's own cameras that are enabled (Setup::custom_cameras)
     bool editing_ = false; // the camera editor's race (set_editing)
     float rock_ = 0;       // set_rock
@@ -4094,7 +4109,7 @@ public:
         if (chosen) {
             setup_.course = chosen->course, setup_.car = chosen->car;
             setup_.paint = u32(std::max(0, chosen->paint));
-            setup_.cars = std::clamp(chosen->cars, 1, 16), setup_.laps = db::event_laps(chosen->laps);
+            setup_.cars = std::clamp(chosen->cars, 1, 32), setup_.laps = db::event_laps(chosen->laps);
             setup_.scripted = true;
             from_menus_ = true;
             // GT4R_AUTODRIVE=1: the computer drives the player's car in every race the menus start (scripted
@@ -4323,6 +4338,8 @@ public:
             const std::string last = camera("last_view");
             const int own = last.empty() ? -1 : std::atoi(last.c_str());
             const bool known = own == race::DriveCamera::kInCarNoMirror || own == race::DriveCamera::kBumper || own == race::DriveCamera::kFarChase;
+            if (app.disc() && app.disc()->info().specii)
+                setup_.view = race::DriveCamera::specii_first_view(race::SpecIICameras::from_options(setup_.options), settings_.view, own);
             if (camera("race_views") == "all" && known && settings_.view == race::DriveCamera::option(own)) setup_.view = own;
             // (a camera of the player's: whatever the views; the race takes the in-car view when it is no longer enabled)
             if (race::DriveCamera::custom(own) && settings_.view == race::DriveCamera::option(own)) setup_.view = own;
@@ -4488,7 +4505,7 @@ public:
                 listing.positions.push_back(race_ && entry >= 0 ? race_->flow().place(size_t(entry)) : 0);
                 listing.laps.push_back(race_ && entry >= 0 ? race_->flow().lap_shown(size_t(entry)) : 0);
             }
-            listing.player_limit = net::kMaxLobbyPlayers;
+            listing.player_limit = public_lobby.host_member().player_limit;
             listing.racing = true;
             net::relay_directory().publish(std::move(listing));
         }
@@ -4750,7 +4767,7 @@ public:
             const int steps = race_->viewing() ? race_->view().speed() : monitor_ && race_->watched() && !race_->replaying() ? monitor_speed_ : 1;
             for (int k = steps; k-- > 0;) race_->step(player_input_, setup_.auto_drive || spectator_ || (setup_.auto_after > 0 && race_->run_steps() >= size_t(setup_.auto_after)));
             if (const sim::Session* session = race_->world().session(); session && playing())
-                feedback_.step(input::car_feel(*session, 0), float(kStep), app.disc() && app.disc()->info().specii);
+                feedback_.step(input::car_feel(*session, 0), float(kStep));
         }
         if (playing()) feedback_.frame(app.input(), 0, input::FeedbackOptions::from(controllers_.port[0], wheel_.wheel), dt);
         else feedback_.stop(app.input(), 0);
@@ -4874,6 +4891,12 @@ public:
             const float scale = float(Ui::kHeight) / 480.0f, x = (ui.width() - 640 * scale) / 2;
             if (painter_) painter_->draw(*menus_, x, scale);
             if (const float cover = menus_->fade_cover(); cover > 0) ui.fill(0, 0, ui.width(), Ui::kHeight, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
+            if (const std::string told = Scoreboard::status(); !told.empty()) {
+                const float w = Ui::text_width(told) + 24;
+                ui.fill_round((ui.width() - w) / 2, 8, w, 20, 5, colors::kPanel);
+                ui.text_center(14, told, colors::kText);
+            }
+            if (upload_question_.open()) upload_question_.render(ui);
             last_frame_ns_ = 0; // (the race's frame times count the race's frames only)
             return;
         }
@@ -4899,7 +4922,14 @@ public:
                 // The display's parts the options switch off; a replay's display as they say.
                 const menu::GameSettings::Display& d = settings_.display;
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
-                hud_state_.show_position = d.position, hud_state_.show_meter = d.meter, hud_state_.show_car_name = d.car_name;
+                hud_state_.show_position = d.position, hud_state_.show_meter = d.meter;
+                // (Spec II keeps a copy of the transmission's setting in race_display_car_name: its pages have no such switch.)
+                hud_state_.show_car_name = d.car_name || (app.disc() && app.disc()->info().specii);
+                hud_state_.show_g_meter = d.g_meter;
+                if (!d.suggested_gear) hud_state_.suggested_gear = -1, hud_state_.suggested_blink = false;
+                // (With the steering display on, the small panel in every view: 0x3A1EE0, 0x1C8058 in SCUS-97436.)
+                if (!d.steering) hud_state_.steering.reset();
+                else if (hud_state_.steering) hud_state_.driver_view = hud_state_.hybrid = false;
                 hud_state_.replay_display = race_->viewing() && race_->view().style() == race::ReplayStyle::Display;
                 hud_state_.replay_paused = replay_paused_;
                 hud_state_.touch_controls = app.touch_control_bounds(); // (the meters clear of them)
@@ -6158,6 +6188,9 @@ private:
             if (row.finished) f.time_ms = u32(row.total_ms);
             r.order.push_back(std::move(f));
         }
+        // (an earlier run's lap not asked about yet is kept while it is the faster one on the same course with the same car)
+        if (std::optional<net::BestLap> lap = setup_.auto_drive || setup_.online ? std::nullopt : Scoreboard::candidate(app_, sequence_, setup_.course, r))
+            if (!best_lap_ || best_lap_->course != lap->course || best_lap_->car != lap->car || lap->time_ms < best_lap_->time_ms) best_lap_ = std::move(lap);
         try {
             const s64 prize = menus_->race_finished(r); // (the single race keeps its course's best A-spec score: 0x111E98)
             if (session_kind()) w.set("prize", s32(std::clamp<s64>(prize, 0, 0x7FFFFFFF)));
@@ -6236,7 +6269,20 @@ private:
             }
     }
 
+    // The finished race's best lap: whether to send it to the online scoreboard (app/scoreboard.h), once its menus are up.
+    void ask_best_lap(App& app) {
+        if (!best_lap_ || menus_->fade_cover() > 0) return;
+        const net::BestLap lap = *std::exchange(best_lap_, std::nullopt);
+        if (!Scoreboard::named(app)) return Scoreboard::ask_for_name();
+        upload_question_.ask("Upload your best lap?",
+                             {race::format_lap_time(lap.time_ms) + "   " + course_title(app, lap.course), race_->car_name(0),
+                              "It goes on the public scoreboard at gtmods.site as \"" + lap.name + "\"."},
+                             "Upload", "No", [&app, lap] { Scoreboard::upload(app, lap); });
+    }
+
     void update_quick(App& app, const MenuInput& m, double dt) {
+        ask_best_lap(app);
+        if (upload_question_.open()) return upload_question_.update(app); // (the menus wait; its button is not theirs)
         try {
             // The Options (app/options_tiles.h): Screen and Settings ask, OK opens ours over the race.
             options_tiles_.tidy(*menus_);
@@ -7323,6 +7369,8 @@ private:
     std::string device_; // the player's pad or wheel as last seen while driving
     s64 targets_[3] = {-1, -1, -1}; // a test's gold, silver and bronze times from its event (ms)
     std::string caption_for_, caption_title_, caption_artist_; // the replay's music caption (for the piece caption_for_)
+    std::optional<net::BestLap> best_lap_; // a finished run's, to ask about (ask_best_lap)
+    PageQuestion upload_question_;
     bool demo_ = false, reported_ = false; // the run is a demonstration; its result was given
     gt3r::race::SongSkipHold song_hold_, pause_song_hold_; // (ours: the song controls held)
     double song_shown_ = 0;                                // a skip while driving shows the song this long more
