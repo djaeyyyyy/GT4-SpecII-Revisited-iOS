@@ -4,6 +4,8 @@
 #include "test_framework.h"
 
 #include "gt4r/formats/db/race_events.h"
+#include "gt4r/menu/race_natives.h"
+#include "gt4r/race/start_rule.h"
 #include "gt4r/sim/ai/entrant.h"
 #include "gt4r/sim/ai/grid.h"
 #include "gt4r/sim/ai/run.h"
@@ -80,4 +82,41 @@ TEST(ai_scripted_entries) {
     CHECK((sim::ai::scripted_entries(q) == std::vector<size_t>{1, 3, 5}));
     q.overwrite_enemy_num = -1;
     CHECK(sim::ai::scripted_entries(q).empty());
+}
+
+// Every championship of the disc draws its field from a pool of its first race's row, whatever its series' row holds (Spec II:
+// none for jp_jgtc300_0500, jp_jgtc500_0800 and pr_clubman_race_0400, one car for ex_eightcyl_0500).
+TEST(ai_disc_championship_fields) {
+    for (Disc* disc : test::reference_discs()) {
+        if (disc->info().game != Game::GT4) continue;
+        db::SpecDb db = sim::ai::open_specdb(*disc);
+        const db::RaceEvents events(db, [disc](const std::string& path) -> std::optional<Bytes> {
+            const gt3r::Volume::Entry* e = disc->volume().find(path);
+            return e ? std::optional<Bytes>(disc->volume().read(*e)) : std::nullopt;
+        });
+        int championships = 0;
+        for (const std::string& label : events.labels()) {
+            const std::string first = race::championship_race_code(label, 1);
+            if (!menu::is_championship(label) || !events.event(first)) continue;
+            ++championships;
+            const std::string from = sim::ai::field_race(events, first, label);
+            CHECK(from == first);
+            CHECK(!events.pool(*events.event(from)).empty());
+        }
+        CHECK(championships > 20);
+        if (disc->info().specii) {
+            const std::string from = sim::ai::field_race(events, "jp_jgtc300_0501", "jp_jgtc300_0500");
+            for (const db::Opponent& o : events.pool(*events.event(from)))
+                CHECK(o.car == "arta_garaiya_03" || o.car == "cusco_impreza_03" || o.car == "mrs_autobacs_00" || o.car == "razo_silvia_01" ||
+                      o.car == "amemiya_aspara_rx7_04" || o.car == "wedssport_celica_03");
+        }
+        return;
+    }
+    SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+}
+
+TEST(ai_championship_labels) {
+    CHECK(menu::is_championship("jp_jgtc300_0500") && menu::is_championship("ex_formula_1200"));
+    CHECK(!menu::is_championship("jp_jgtc300_0501") && !menu::is_championship("am_sunday_0001"));
+    CHECK(!menu::is_championship("eventgen_0000") && !menu::is_championship("") && !menu::is_championship("0500"));
 }

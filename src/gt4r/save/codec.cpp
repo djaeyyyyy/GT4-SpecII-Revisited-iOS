@@ -140,20 +140,20 @@ u32 Mt19937::below(u32 n, Product how) {
     return times(n, gt3r::ee::mul(word_to_float(next()), 0x2F800000u), how);
 }
 
-Bytes scramble(ByteSpan payload, u32 key, u32 random, FileKind kind) {
+Bytes scramble(ByteSpan payload, u32 key, u32 random, FileKind kind, Cipher which) {
     const size_t size = scrambled_size(payload.size());
     Bytes buf(size, 0);
     std::memcpy(buf.data() + 8, payload.data(), payload.size());
     const u32 check = crc32(ByteSpan(buf.data() + 8, size - 8)) ^ key;
     put32(buf.data(), random), put32(buf.data() + 4, check);
-    cipher(buf.data() + 8, size - 8, Mt19937(check + random), Lcg(check ^ random), true);
+    cipher(buf.data() + 8, size - 8, Mt19937(check + random), Lcg(check ^ random, which), true);
     swap4(buf.data(), 4, 4 + times_constant(u32(size - 8), swap_head(kind), Product::Console));
     if (shuffled(kind)) shuffle_bytes(buf.data() + 4, size - 4, random ^ key, false, Product::Console);
     swap4(buf.data(), 0, times_constant(u32(size - 4), swap_random(kind), Product::Console));
     return buf;
 }
 
-std::optional<Bytes> unscramble(ByteSpan file, u32 key, FileKind kind) {
+std::optional<Bytes> unscramble(ByteSpan file, u32 key, FileKind kind, Cipher which) {
     const size_t size = file.size();
     if (size < 0x40 || size % 0x40) return std::nullopt;
     for (const Product how : {Product::Console, Product::Exact}) {
@@ -162,7 +162,7 @@ std::optional<Bytes> unscramble(ByteSpan file, u32 key, FileKind kind) {
         if (shuffled(kind)) shuffle_bytes(buf.data() + 4, size - 4, get32(buf.data()) ^ key, true, how);
         swap4(buf.data(), 4, 4 + times_constant(u32(size - 8), swap_head(kind), how));
         const u32 random = get32(buf.data()), check = get32(buf.data() + 4);
-        cipher(buf.data() + 8, size - 8, Mt19937(check + random), Lcg(check ^ random), false);
+        cipher(buf.data() + 8, size - 8, Mt19937(check + random), Lcg(check ^ random, which), false);
         if ((crc32(ByteSpan(buf.data() + 8, size - 8)) ^ key) == check) return Bytes(buf.begin() + 8, buf.end());
     }
     return std::nullopt;
@@ -177,21 +177,21 @@ void unshuffle_bits(u8* data, size_t bytes, u32 seed, Product how) {
     for (auto it = list.rbegin(); it != list.rend(); ++it) swap_bits(data, it->first, it->second);
 }
 
-void encode_header(u8* h, u32 key) {
+void encode_header(u8* h, u32 key, Cipher which) {
     const u32 stamp = get32(h + 0x3C);
     Mt19937 mt(key + stamp);
     for (int i = 0; i < 0x3C; ++i) h[i] ^= u8(mt.next());
-    Lcg lcg(key);
+    Lcg lcg(key, which);
     put32(h + 0x3C, stamp ^ lcg.next());
     shuffle_bits(h, 0x40, lcg.next());
 }
 
-void decode_header(u8* h, u32 key) {
+void decode_header(u8* h, u32 key, Cipher which) {
     u8 coded[0x40];
     std::memcpy(coded, h, 0x40);
     for (const Product how : {Product::Console, Product::Exact}) {
         std::memcpy(h, coded, 0x40);
-        Lcg lcg(key);
+        Lcg lcg(key, which);
         const u32 a = lcg.next(), b = lcg.next();
         unshuffle_bits(h, 0x40, b, how);
         const u32 stamp = get32(h + 0x3C) ^ a;
@@ -202,30 +202,30 @@ void decode_header(u8* h, u32 key) {
     }
 }
 
-Bytes encode_slot(ByteSpan record, u32 key, u32 index, u32 stamp) {
-    Bytes buf(kSlotSize, 0);
-    std::memcpy(buf.data() + 8, record.data(), std::min(record.size(), kSlotSize - 8));
-    const u32 check = crc32(ByteSpan(buf.data() + 8, kSlotChecked));
+Bytes encode_slot(ByteSpan record, u32 key, u32 index, u32 stamp, const SlotFormat& format) {
+    Bytes buf(format.size, 0);
+    std::memcpy(buf.data() + 8, record.data(), std::min(record.size(), format.size - 8));
+    const u32 check = crc32(ByteSpan(buf.data() + 8, format.checked));
     put32(buf.data(), stamp), put32(buf.data() + 4, check);
-    cipher(buf.data() + 8, kSlotSize - 8, Mt19937(key ^ stamp), Lcg(check), true);
-    shuffle_bits(buf.data(), kSlotSize, key + index);
+    cipher(buf.data() + 8, format.size - 8, Mt19937(key ^ stamp), Lcg(check, format.cipher), true);
+    shuffle_bits(buf.data(), format.size, key + index);
     return buf;
 }
 
-std::optional<Bytes> decode_slot(ByteSpan slot, u32 key, u32 index) {
-    if (slot.size() < kSlotSize) return std::nullopt;
+std::optional<Bytes> decode_slot(ByteSpan slot, u32 key, u32 index, const SlotFormat& format) {
+    if (slot.size() < format.size) return std::nullopt;
     for (const Product how : {Product::Console, Product::Exact}) {
-        Bytes buf(slot.begin(), slot.begin() + kSlotSize);
-        unshuffle_bits(buf.data(), kSlotSize, key + index, how);
+        Bytes buf(slot.begin(), slot.begin() + format.size);
+        unshuffle_bits(buf.data(), format.size, key + index, how);
         const u32 stamp = get32(buf.data()), check = get32(buf.data() + 4);
-        cipher(buf.data() + 8, kSlotSize - 8, Mt19937(key ^ stamp), Lcg(check), false);
-        if (crc32(ByteSpan(buf.data() + 8, kSlotChecked)) == check) return Bytes(buf.begin() + 8, buf.begin() + 8 + kSlotChecked);
+        cipher(buf.data() + 8, format.size - 8, Mt19937(key ^ stamp), Lcg(check, format.cipher), false);
+        if (crc32(ByteSpan(buf.data() + 8, format.checked)) == check) return Bytes(buf.begin() + 8, buf.begin() + 8 + format.checked);
     }
     return std::nullopt;
 }
 
-void fill_new_garage(u8* body, size_t bytes, u32 key) {
-    Lcg lcg(key);
+void fill_new_garage(u8* body, size_t bytes, u32 key, Cipher which) {
+    Lcg lcg(key, which);
     Mt19937 mt(key);
     for (size_t i = 0; i < bytes; ++i) {
         const u32 a = mt.next();

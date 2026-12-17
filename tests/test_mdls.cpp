@@ -3,6 +3,7 @@
 #include "test_framework.h"
 
 #include "formats/model/gtm1.h"
+#include "render/view3d.h"
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway.h"
 #include "gt4r/formats/db/specdb.h"
@@ -13,6 +14,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <cstdio>
+#include <map>
+#include <set>
+#include <string>
 
 using namespace gt4r;
 
@@ -328,6 +333,21 @@ TEST(course_container_reads) {
     CHECK(course::scenery_multiply_fix(env) == 128);
     putf(env, 0x3C, 3.0f);
     CHECK(course::scenery_multiply_fix(env) == 255);
+    // The smoke picture's division (Env0 +0x914 / +0x91C): the larger divisor, each 1 under 1 or over 64; 1 without them.
+    CHECK(course::smoke_picture_division({}) == 1 && course::smoke_picture_division(env) == 1);
+    Bytes smoke_env(0x920, 0);
+    std::memcpy(smoke_env.data(), "Env0", 4);
+    CHECK(course::smoke_picture_division(smoke_env) == 1);
+    put32(smoke_env, 0x914, 2), put32(smoke_env, 0x91C, 2);
+    CHECK(course::smoke_picture_division(smoke_env) == 2);
+    put32(smoke_env, 0x914, 0x3F800000), put32(smoke_env, 0x91C, 4); // (a stored 1.0f counts as 1)
+    CHECK(course::smoke_picture_division(smoke_env) == 4);
+    put32(smoke_env, 0x91C, u32(-3));
+    CHECK(course::smoke_picture_division(smoke_env) == 1);
+    // The smoke's blend (Env0 +0x918): as stored; 0x44 (the normal blend) without it.
+    CHECK(course::smoke_blend({}) == 0x44);
+    put32(smoke_env, 0x918, 0x48);
+    CHECK(course::smoke_blend(smoke_env) == 0x48);
     const gt3r::scene::Model m = course::build_course_model(file);
     CHECK(m.meshes.size() == 1 && m.meshes[0].name.compare(0, 6, "world/") == 0);
     CHECK(!course::CourseFile::looks_like_course(set));
@@ -362,6 +382,58 @@ TEST(disc_courses_decode) {
         }
         CHECK(courses == 110 && with_road == courses);
         CHECK(fix127 == 103);
+    }
+}
+
+// The courses with a smaller picture of the tire smoke (Env0 +0x914 / +0x91C over 1, CourseScene::smoke_division): `ss_gion` and
+// `tsukuba_wet` on the Gran Turismo 4 discs, `route5` and `route5r` on Prologue's (its `midfield` holds 1.0f there, read as 1).
+TEST(course_smoke_divisions_disc) {
+    if (test::discs().empty()) SKIP("set GT4R_DISC");
+    for (const auto& disc : test::discs()) {
+        std::set<std::string> reduced;
+        size_t courses = 0;
+        for (const gt3r::Volume::Entry& e : disc->volume().entries()) {
+            if (e.path.compare(0, 4, "crs/") != 0 || e.path.find('/', 4) != std::string::npos || e.path.find('.') != std::string::npos) continue;
+            const Bytes data = disc->volume().read(e);
+            if (!course::CourseFile::looks_like_course(data)) continue;
+            const course::CourseFile c = course::CourseFile::parse(data);
+            const int d = course::smoke_picture_division(c.section(data, course::kSlotEnv));
+            ++courses;
+            if (d != 1) {
+                CHECK(d == 2);
+                reduced.insert(e.path.substr(4));
+            }
+        }
+        if (!courses) continue;
+        const std::set<std::string> want = disc->info().game == Game::Prologue ? std::set<std::string>{"route5", "route5r"}
+                                                                                : std::set<std::string>{"ss_gion", "tsukuba_wet"};
+        CHECK(reduced == want);
+    }
+}
+
+// The tire smoke's blend (Env0 +0x918, course::smoke_blend): 0x48 (added) on `tsukuba_wet` alone, 0x44 on the rest; Prologue
+// none added, its `midfield` holding 68.0f.
+TEST(course_smoke_blends_disc) {
+    if (test::discs().empty()) SKIP("set GT4R_DISC");
+    for (const auto& disc : test::discs()) {
+        std::map<std::string, s32> other;
+        std::set<std::string> added;
+        for (const gt3r::Volume::Entry& e : disc->volume().entries()) {
+            if (e.path.compare(0, 4, "crs/") != 0 || e.path.find('/', 4) != std::string::npos || e.path.find('.') != std::string::npos) continue;
+            const Bytes data = disc->volume().read(e);
+            if (!course::CourseFile::looks_like_course(data)) continue;
+            const s32 b = course::smoke_blend(course::CourseFile::parse(data).section(data, course::kSlotEnv));
+            if (b == 0x48) added.insert(e.path.substr(4));
+            else if (b != 0x44) other[e.path.substr(4)] = b;
+        }
+        for (const auto& [name, b] : other) std::printf("  %s: +0x918 = 0x%X\n", name.c_str(), unsigned(b));
+        if (disc->info().game == Game::Prologue) { // (its `midfield` holds 68.0f: the normal blend all the same)
+            CHECK(added.empty());
+            CHECK((other == std::map<std::string, s32>{{"midfield", s32(0x42880000)}}));
+        } else {
+            CHECK(other.empty());
+            CHECK(added == std::set<std::string>{"tsukuba_wet"});
+        }
     }
 }
 
@@ -1150,6 +1222,129 @@ TEST(disc_car_soft_cutouts_write_no_depth_where_clear) {
             std::printf("  %s: %zu of the frame's %zu pictures are soft cut-outs\n", path, soft, frame);
             CHECK(frame >= 3);
             CHECK(soft == frame);
+        }
+        ran = true;
+    }
+    if (!ran) SKIP("needs the US disc");
+}
+
+// Nordschleife's 512 x 512 guardrail texture packs four horizontal rail bands along V;
+// primitives using the top band [0, 128/512] sit beside primitives spanning [0, 1] on the same
+// barrier. Its top edge (v = 0) lies on the clamped texture border and must stay unclamped at
+// grazing views so adjacent barrier segments do not jump from bright top lip to dark groove.
+TEST(disc_nurburgring_barriers_region_uv) {
+    if (test::discs().empty()) SKIP("set GT4R_DISC");
+    bool ran = false;
+    for (const auto& disc : test::discs()) {
+        if (disc->info().serial.rfind("SCUS_973.28", 0) != 0) continue;
+        const gt3r::Volume::Entry* fe = disc->volume().find("crs/nurburgring");
+        CHECK(fe != nullptr);
+        if (!fe) continue;
+        const Bytes data = disc->volume().read(*fe);
+        const course::CourseFile cf = course::CourseFile::parse(data);
+        mdls::Scene sc;
+        sc.color_scale = course::scenery_color_scale(cf.section(data, course::kSlotEnv));
+        gt3r::gtm1::Options o;
+        o.reflection = o.road_sheen = o.frame_alpha = o.course_env_maps = o.alpha_test = o.gs_state = true;
+        const gt3r::scene::Model m = mdls::build_model(cf.section(data, course::kSlotWorld), o, sc, "nurburgring");
+        size_t top_band_regions = 0;
+        const float dx[2] = {16.0f / 512.0f, 1.5f / 512.0f}, dy[2] = {0.0f, 10.0f / 512.0f};
+        for (const gt3r::scene::Mesh& mesh : m.meshes)
+            for (const gt3r::scene::Primitive& p : mesh.primitives) {
+                if (p.texture < 0 || size_t(p.texture) >= m.textures.size()) continue;
+                const gt3r::scene::Texture& t = m.textures[size_t(p.texture)];
+                if (t.width != 512 || t.height != 512 || !t.clamp_v) continue;
+                if (p.uv_region[1] == 0.0f && std::fabs(p.uv_region[3] - 0.25f) < 1e-4f) {
+                    ++top_band_regions;
+                    const float size[2] = {float(t.width), float(t.height)};
+                    const float top[2] = {0.5f, 0.0f}, bot[2] = {0.5f, 0.25f};
+                    for (float aniso : {1.0f, 4.0f, 16.0f}) {
+                        const auto ct = gt3r::render::region_uv(top, p.uv_region, size, dx, dy, aniso);
+                        const auto cb = gt3r::render::region_uv(bot, p.uv_region, size, dx, dy, aniso);
+                        CHECK(std::fabs(ct[1]) < 1e-6f);
+                        CHECK(cb[1] < 0.25f && cb[1] >= 0.0f);
+                    }
+                }
+            }
+        CHECK(top_band_regions >= 50);
+        ran = true;
+    }
+    if (!ran) SKIP("needs the US disc");
+}
+
+// Mazda RX-8 Concept LM Race Car '01 (mazd0003), weighted reflection (no frame-alpha path): the
+// windshield's lower strip triangles meet the dashboard's reflection at 27 degrees within 1 cm and
+// take none of its alpha, so every windshield reflection triangle keeps the glass texture. Parallel
+// double-shell glass (alfa0007) keeps full alpha.
+TEST(disc_rx8_lm_windshield_reflection_uniform) {
+    if (test::discs().empty()) SKIP("set GT4R_DISC");
+    bool ran = false;
+    for (const auto& disc : test::discs()) {
+        if (disc->info().serial.rfind("SCUS_973.28", 0) != 0) continue;
+        for (const char* path : {"car/lod/mazd0003", "car/menu/mazd0003"}) {
+            const gt3r::Volume::Entry* fe = disc->volume().find(path);
+            CHECK(fe != nullptr);
+            if (!fe) continue;
+            const Bytes f = disc->volume().read(*fe);
+            const car::CarFile c = car::CarFile::parse(f);
+            const int max_lod = std::string(path).find("/menu/") != std::string::npos ? 0 : 1;
+            for (int lod = 0; lod <= max_lod; ++lod) {
+                gt3r::gtm1::Options o;
+                o.node = 0;
+                o.run.lod = lod;
+                o.program_alpha_test = true;
+                o.weighted_reflection = true;
+                o.frame_alpha_reflection = false;
+                o.gs_mip_levels = true;
+                o.program_cull = true;
+                const gt3r::scene::Model m = mdls::build_model(ByteSpan(f).subspan(c.body), o, mdls::Scene{}, "mazd0003");
+                CHECK(!m.meshes.empty());
+                const gt3r::scene::Mesh& mesh = m.meshes[0];
+                size_t ws_textured = 0, ws_untextured = 0;
+                for (const gt3r::scene::Primitive& p : mesh.primitives) {
+                    if (!(p.flags & gt3r::scene::kEnvironmentMap)) continue;
+                    for (u32 i = p.first_index; i + 2 < p.first_index + p.index_count; i += 3) {
+                        float mid[3] = {0, 0, 0};
+                        for (u32 j = 0; j < 3; ++j)
+                            for (int k = 0; k < 3; ++k) mid[k] += mesh.vertices[mesh.indices[i + j]].pos[k] / 3;
+                        if (std::fabs(mid[0]) > 0.45f || mid[1] < 0.76f || mid[1] > 0.96f || mid[2] < -0.92f || mid[2] > -0.45f) continue;
+                        if (p.texture >= 0) ++ws_textured;
+                        else ++ws_untextured;
+                    }
+                }
+                std::printf("  %s lod %d: windshield reflection tris: %zu textured, %zu untextured\n", path, lod, ws_textured, ws_untextured);
+                CHECK(ws_textured > 0);
+                CHECK(ws_untextured == 0);
+            }
+        }
+        // Genuine parallel double-shell glass still gets full alpha (no regression).
+        const gt3r::Volume::Entry* ae = disc->volume().find("car/lod/alfa0007");
+        CHECK(ae != nullptr);
+        if (ae) {
+            const Bytes f = disc->volume().read(*ae);
+            const car::CarFile c = car::CarFile::parse(f);
+            gt3r::gtm1::Options o;
+            o.node = 0;
+            o.run.lod = 0;
+            o.program_alpha_test = true;
+            o.weighted_reflection = true;
+            o.frame_alpha_reflection = false;
+            o.gs_mip_levels = true;
+            o.program_cull = true;
+            const gt3r::scene::Model m = mdls::build_model(ByteSpan(f).subspan(c.body), o, mdls::Scene{}, "alfa0007");
+            size_t shell_full = 0;
+            for (const gt3r::scene::Mesh& mesh : m.meshes)
+                for (const gt3r::scene::Primitive& p : mesh.primitives) {
+                    if (!(p.flags & gt3r::scene::kEnvironmentMap) || p.texture >= 0) continue;
+                    for (u32 i = p.first_index; i + 2 < p.first_index + p.index_count; i += 3) {
+                        const u32 a0 = mesh.vertices[mesh.indices[i]].color >> 24;
+                        const u32 a1 = mesh.vertices[mesh.indices[i + 1]].color >> 24;
+                        const u32 a2 = mesh.vertices[mesh.indices[i + 2]].color >> 24;
+                        if (a0 == 255 && a1 == 255 && a2 == 255) ++shell_full;
+                    }
+                }
+            std::printf("  car/lod/alfa0007 lod 0: parallel double-shell reflection tris at full alpha: %zu\n", shell_full);
+            CHECK(shell_full >= 40);
         }
         ran = true;
     }

@@ -68,6 +68,7 @@ private:
     Bytes payload_; // the game data, unscrambled, as it was read
     menu::GameState loaded_;
     bool prologue_ = false;
+    Layout layout_ = Layout::Us, garage_layout_ = Layout::Us; // the files' own: they are written back in the layout they have
     std::string backup_;
 
     bool decode(std::string* why);

@@ -250,27 +250,31 @@ bool SaveDocument::decode(std::string* why) {
         payload_ = files_.game;
         return true;
     }
-    const std::optional<Bytes> file_payload = unscramble(files_.game, 0);
-    if (!file_payload) return set_why(why, "The save's checksum is wrong: the file is damaged.");
-    const std::optional<Bytes> payload = from_layout(*file_payload, layout_of_product(product_));
-    if (!payload || !valid_game(*payload)) return set_why(why, "This is not a whole saved game of this disc's release.");
+    const Layout release = layout_of_product(product_);
+    const std::optional<FilePayload> read_in = read_file_payload(files_.game, release);
+    if (!read_in) {
+        if (!unscramble(files_.game, 0, FileKind::GameData, cipher_of(release))) return set_why(why, "The save's checksum is wrong: the file is damaged.");
+        return set_why(why, "This is not a whole saved game of this disc's release.");
+    }
     std::vector<int> wanted;
-    if (!read_game(*payload, loaded_, codes_, &wanted)) return set_why(why, "The saved game does not read.");
-    payload_.assign(payload->begin(), payload->begin() + kPayloadSize);
+    if (!read_game(read_in->payload, loaded_, codes_, &wanted)) return set_why(why, "The saved game does not read.");
+    read_release_options(*read_in, loaded_);
+    payload_ = read_in->payload, layout_ = read_in->layout, garage_layout_ = garage_layout(files_.garage.size(), release);
+    const SlotFormat format = slot_format(garage_layout_);
     if (files_.garage.size() < kHeader) return set_why(why, "The save's garage file is too short.");
     u8 h[kHeader];
     std::memcpy(h, files_.garage.data(), kHeader);
-    decode_header(h, loaded_.garage_key);
+    decode_header(h, loaded_.garage_key, cipher_of(garage_layout_));
     if (get32(h + 0x38) != loaded_.garage_key || (get32(h + 0x2C) != loaded_.garage_serial && get32(h + 0x30) != loaded_.garage_serial))
         return set_why(why, "The garage file belongs to another saved game.");
     loaded_.money = s64(u64(get32(h)) << 32 | get32(h + 4));
     for (int i : wanted) {
         menu::GarageEntry& e = loaded_.garage[size_t(i)];
-        const size_t at = kHeader + size_t(i) * kSlotSize;
-        if (files_.garage.size() < at + kSlotSize) continue;
-        if (const std::optional<Bytes> rec = decode_slot(ByteSpan(files_.garage.data() + at, kSlotSize), loaded_.garage_key, u32(i))) {
+        const size_t at = kHeader + size_t(i) * format.size;
+        if (files_.garage.size() < at + format.size) continue;
+        if (const std::optional<Bytes> rec = decode_slot(ByteSpan(files_.garage.data() + at, format.size), loaded_.garage_key, u32(i), format)) {
             e.record.emplace();
-            std::memcpy(e.record->bytes.data(), rec->data(), CarRecord::kSize);
+            std::memcpy(e.record->bytes.data(), record_from_layout(*rec, garage_layout_).data(), CarRecord::kSize);
         }
     }
     return true;
@@ -335,13 +339,14 @@ std::optional<EditFiles> SaveDocument::files(std::string* why) const {
         if (!valid_prologue(out.game)) return set_why(why, "the changed save did not check"), std::nullopt;
         return out;
     }
-    if (payload != payload_) out.game = scramble(to_layout(payload, layout_of_product(product_)), 0, clock_word());
+    if (payload != payload_) out.game = write_game_file(payload, loaded_, layout_, clock_word());
     u8 h[kHeader];
     std::memcpy(h, out.garage.data(), kHeader);
-    decode_header(h, loaded_.garage_key);
+    const SlotFormat format = slot_format(garage_layout_);
+    decode_header(h, loaded_.garage_key, cipher_of(garage_layout_));
     if (state.money != loaded_.money) {
         put32(h, u32(u64(state.money) >> 32)), put32(h + 4, u32(state.money));
-        encode_header(h, loaded_.garage_key);
+        encode_header(h, loaded_.garage_key, cipher_of(garage_layout_));
         std::memcpy(out.garage.data(), h, kHeader);
     }
     // A slot holds its car's record: the program writes it when the car stops being the one driven, whose record is in the
@@ -349,15 +354,15 @@ std::optional<EditFiles> SaveDocument::files(std::string* why) const {
     for (size_t i = 0; i < state.garage.size() && i < GameState::kGarageSize; ++i) {
         if (!state.garage[i].record || int(i) == state.riding_car) continue;
         const ByteSpan record(state.garage[i].record->bytes.data(), CarRecord::kSize);
-        const size_t at = kHeader + i * kSlotSize;
-        if (out.garage.size() < at + kSlotSize) return set_why(why, "the garage file has no room for that car"), std::nullopt;
+        const size_t at = kHeader + i * format.size;
+        if (out.garage.size() < at + format.size) return set_why(why, "the garage file has no room for that car"), std::nullopt;
         // (Not changed: its slot as it is.)
         if (int(i) != loaded_.riding_car && i < loaded_.garage.size() && loaded_.garage[i].record && loaded_.garage[i].record->bytes == state.garage[i].record->bytes) continue;
-        if (const std::optional<Bytes> have = decode_slot(ByteSpan(out.garage.data() + at, kSlotSize), loaded_.garage_key, u32(i));
-            have && std::equal(record.begin(), record.end(), have->begin()))
+        if (const std::optional<Bytes> have = decode_slot(ByteSpan(out.garage.data() + at, format.size), loaded_.garage_key, u32(i), format);
+            have && std::ranges::equal(record, record_from_layout(*have, garage_layout_)))
             continue;
-        const Bytes slot = encode_slot(record, loaded_.garage_key, u32(i), clock_word());
-        std::memcpy(out.garage.data() + at, slot.data(), kSlotSize);
+        const Bytes slot = encode_slot(record_to_layout(record, garage_layout_), loaded_.garage_key, u32(i), clock_word(), format);
+        std::memcpy(out.garage.data() + at, slot.data(), format.size);
     }
     // Read back as the program reads them: the same state.
     std::string inner;

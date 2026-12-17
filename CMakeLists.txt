@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT4SpecIIRevisited VERSION 0.9.9 LANGUAGES C CXX)
+project(GT4SpecIIRevisited VERSION 1.0.0 LANGUAGES C CXX)
 
 # GT4 SpecII Revisited: a reimplementation of the Gran Turismo 4 engine on GT3 Revisited's engine.
 # No game data is part of this project; everything is read at runtime from the user's own
@@ -66,12 +66,20 @@ target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB chdr-static)
 if(APPLE)
   target_link_libraries(gt3r_engine PUBLIC objc)
 endif()
+# The engine's formats/mp4_writer.cpp, a replay's video export: AVAssetWriter on macOS, MediaCodec and MediaMuxer on Android,
+# Media Foundation on Windows (below).
+if(APPLE AND NOT IOS)
+  target_link_libraries(gt3r_engine PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+endif()
+if(ANDROID)
+  target_link_libraries(gt3r_engine PUBLIC mediandk)
+endif()
 if(IOS)
   target_link_libraries(gt3r_engine PUBLIC "-framework UniformTypeIdentifiers") # the engine's platform/ios_files.cpp (UTType)
   set_target_properties(gt3r_engine PROPERTIES STATIC_LIBRARY_OPTIONS "${GT3R_LIBTOOL_QUIET}")
 endif()
 if(WIN32)
-  target_link_libraries(gt3r_engine PUBLIC ws2_32)
+  target_link_libraries(gt3r_engine PUBLIC ws2_32 mfplat mfreadwrite mfuuid ole32 advapi32)
 endif()
 if(WIN32 OR (UNIX AND NOT APPLE AND NOT ANDROID))
   set(_gt3r_gles_default ON)
@@ -136,7 +144,9 @@ add_library(gt4r_app_icon STATIC ${GT4R_APP_ICON_SRC})
 set(GT3R_UI_SOURCES ${GT3R_DIR}/src/app/ui.cpp ${GT3R_DIR}/src/app/ui_font.cpp ${GT3R_DIR}/src/app/button_prompts.cpp ${GT3R_DIR}/src/app/text_keyboard.cpp
     ${GT3R_DIR}/src/app/screen_touch_overlay.cpp # (and the on-screen controls of phones and tablets)
     ${GT3R_DIR}/src/app/menu_widgets.cpp ${GT3R_DIR}/src/app/online_lobby.cpp
-    ${GT3R_DIR}/src/app/camera_editor.cpp) # (and the camera editor, Settings -> Cameras)
+    ${GT3R_DIR}/src/app/camera_editor.cpp # (and the camera editor, Settings -> Cameras)
+    ${GT3R_DIR}/src/app/replay_timeline.cpp ${GT3R_DIR}/src/app/replay_scrubber.cpp # (and the replays' timeline and scrubbing)
+    ${GT3R_DIR}/src/app/video_export.cpp) # (and a replay's video export: its setup panel, renders and output)
 
 # ---------------------------------------------------------------------------
 # GT4 SpecII Revisited: everything under src/gt4r except the executable (src/gt4r/app).
@@ -151,6 +161,7 @@ if(NOT GT4R_VERSION_SUFFIX STREQUAL "" AND NOT GT4R_VERSION_SUFFIX MATCHES "^-[A
 endif()
 set(GT4R_VERSION "${PROJECT_VERSION}${GT4R_VERSION_SUFFIX}")
 configure_file(${CMAKE_SOURCE_DIR}/cmake/gt4r_version.h.in ${CMAKE_BINARY_DIR}/generated/gt4r_version.h @ONLY)
+include(cmake/scores_key.cmake)
 file(GLOB_RECURSE GT4R_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/gt4r/*.cpp)
 list(FILTER GT4R_ENGINE_SOURCES EXCLUDE REGEX "/src/gt4r/app/")
 add_library(gt4r_engine STATIC ${GT4R_ENGINE_SOURCES})

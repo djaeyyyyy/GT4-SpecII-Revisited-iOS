@@ -1,10 +1,12 @@
 // Ours: the driver's clutch pedal under Gran Turismo 4's rules (rules::pedal_clutch), which works as GT3 Revisited's does
 // (engine/gt3r/tests/test_clutch_pedal.cpp): the request, the clutch's states and torque, and a drive on the user's own disc.
-// Without the pedal the clutch is the game's.
+// Without the pedal, and on a driveline whose clutch it does not work, the clutch is the game's. A recording keeps the pedal (the
+// frame's +0x1F written and read again through a saved demonstration).
 
 #include "gt4r/disc/disc.h"
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway_gtrw.h"
+#include "gt4r/formats/replay/demonstration.h"
 #include "gt4r/input/player_controls.h"
 #include "gt4r/sim/program.h"
 #include "gt4r/sim/rules_drive.h"
@@ -39,6 +41,30 @@ struct Rig {
     void pedal(float engage) { c.pedal.on = 1, c.pedal.engage = c.clutch_req = F(engage); }
     u8 step() { return rules::brakes_and_clutch(c, x, l), c.clutch; }
 };
+
+rules::PadFrame clutch_frame(u8 pressed) {
+    rules::PadFrame f;
+    f.flags = rules::kPadClutch;
+    f.clutch = pressed;
+    return f;
+}
+
+ex::Car manual_car() {
+    ex::Car c{};
+    c.pedal_style = 1; // (the player's car: control 0, driver kind 0)
+    return c;
+}
+
+// The clutch state after the pedal's request (`pressed` 0 .. 255) on a driveline of `d`, the clutch locked before.
+u8 clutch_after(u8 pressed, const rules::DrivelineBlock& d) {
+    ex::Car c = manual_car();
+    c.clutch = 1;
+    rules::pad_clutch(c, clutch_frame(pressed), 1, rules::clutch_pedal_works(d));
+    rules::DriveExtra x;
+    x.d = d;
+    rules::brakes_and_clutch(c, x, rules::WheelLayout{});
+    return c.clutch;
+}
 
 Disc* full_disc() {
     for (Disc* d : test::reference_discs())
@@ -114,7 +140,7 @@ TEST(clutch_pedal_is_the_request) {
     c.rpm = 3000, c.p.e.idle = 800, c.clutch = 1;
     rules::PadFrame f;
     f.flags = rules::kPadClutch;
-    const auto ask = [&](u8 pedal, u8 style) { return f.clutch = pedal, rules::pad_clutch(c, f, style), c.clutch_req.host(); };
+    const auto ask = [&](u8 pedal, u8 style) { return f.clutch = pedal, rules::pad_clutch(c, f, style, true), c.clutch_req.host(); };
     CHECK(ask(0, 1) == 1.0f && c.pedal.on == 1);
     CHECK(ask(255, 1) == 0.0f);
     CHECK(std::fabs(ask(128, 1) - 0.5f) < 0.01f);
@@ -190,4 +216,80 @@ TEST(clutch_pedal_drive) {
             CHECK(d.grabs <= 2 && d.flips == 0); // (the launch's and the shift's)
             CHECK(d.worst_jolt < 4.0f && d.kmh > 40.0f);
         }
+}
+
+TEST(clutch_pedal_request) {
+    ex::Car c = manual_car();
+    rules::pad_clutch(c, clutch_frame(255), 1, true);
+    CHECK(c.pedal.on == 1 && c.pedal.engage == F() && c.clutch_req == F());
+    c = manual_car();
+    rules::pad_clutch(c, clutch_frame(0), 1, true);
+    CHECK(c.pedal.on == 1 && c.pedal.engage == F(1.0f));
+    // Not the driveline's clutch, or another pedal style: the pedal is not taken.
+    c = manual_car();
+    rules::pad_clutch(c, clutch_frame(255), 1, false);
+    CHECK(c.pedal.on == 0);
+    c = manual_car();
+    rules::pad_clutch(c, clutch_frame(255), 0, true);
+    CHECK(c.pedal.on == 0);
+}
+
+TEST(clutch_pedal_states) {
+    const rules::DrivelineBlock manual;
+    CHECK(rules::clutch_pedal_works(manual));
+    CHECK(clutch_after(255, manual) == 0); // pressed home: open
+    CHECK(clutch_after(0, manual) == 1);   // let out: as without the pedal (locked stays locked)
+    // A stepless box, layout 7's motors and an electric car keep their own clutch.
+    rules::DrivelineBlock stepless, motors, electric;
+    stepless.kind = 1, motors.layout = 7, electric.x13 = 4;
+    for (const rules::DrivelineBlock& d : {stepless, motors, electric}) {
+        CHECK(!rules::clutch_pedal_works(d));
+        CHECK(clutch_after(255, d) == 1);
+    }
+}
+
+TEST(clutch_pedal_frame_bytes) {
+    rules::PadFrame f = clutch_frame(0xA5);
+    f.count = 6, f.buttons[4] = 3; // (a B-spec command's mail beside it)
+    u8 b[32] = {};
+    f.to_bytes(b);
+    CHECK(b[3] == 16 && b[0x1F] == 0xA5 && b[0x14] == 3);
+    const rules::PadFrame g = rules::PadFrame::from_bytes(b);
+    CHECK(g.clutch == 0xA5 && (g.flags & rules::kPadClutch) && g.buttons[4] == 3);
+    // Without the pedal the count is the mail's.
+    rules::PadFrame h;
+    h.count = 4;
+    h.to_bytes(b);
+    CHECK(b[3] == 4);
+}
+
+TEST(clutch_pedal_kept_in_a_saved_demonstration) {
+    Disc* disc = full_disc();
+    if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    const sim::Program program = sim::Program::load(*disc);
+    std::optional<replay::Demonstration> d;
+    for (const std::string& n : disc->volume().list_dir("replay/license")) {
+        if (const gt3r::Volume::Entry* e = disc->volume().find("replay/license/" + n)) d = replay::Demonstration::parse(disc->volume().read(*e), program);
+        if (d && !d->streams.empty()) break;
+    }
+    CHECK(d && !d->streams.empty());
+    if (!d || d->streams.empty()) return;
+    // Three frames: the pedal let out, pressed part way, pressed home.
+    std::vector<replay::PadRecord> frames(3);
+    const u8 pressed[3] = {0, 0x80, 0xFF};
+    for (size_t k = 0; k < frames.size(); ++k) {
+        rules::PadFrame f = clutch_frame(pressed[k]);
+        f.flags |= 2, f.throttle = 4096;
+        f.to_bytes(frames[k].bytes.data());
+    }
+    replay::ControlStream& s = d->streams[0];
+    s.frames = frames, s.last = frames.back();
+    const Bytes file = d->encode(program);
+    const auto e = replay::Demonstration::parse(file, program);
+    CHECK(e && !e->streams.empty() && e->streams[0].frames.size() == 3);
+    if (!e || e->streams.empty() || e->streams[0].frames.size() != 3) return;
+    for (size_t k = 0; k < 3; ++k) {
+        const rules::PadFrame f = rules::PadFrame::from_bytes(e->streams[0].frames[k].bytes.data());
+        CHECK((f.flags & rules::kPadClutch) && f.clutch == pressed[k] && f.throttle == 4096);
+    }
 }

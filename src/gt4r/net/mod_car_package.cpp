@@ -114,11 +114,12 @@ bool validate_package(const gt3r::game::ModPackage& p, db::SpecDb& db, const std
     if (!d->records.empty()) return fail(error, "it is a car exported from a disc");
     const db::Labels* cars = db.labels("GENERIC_CAR");
     if (!cars || !cars->id(d->donor) || db.mod_cars().def(d->donor)) return fail(error, "its donor " + d->donor + " is not a car of this disc");
-    // Values a car can have (a file is written by hand; these bound what the race is given).
+    // Values a car can have (a file is written by hand; these bound what the race is given). Microcars too: the Peel P50
+    // weighs 130 kg on one rear wheel (track 0), the Isetta has a 660 mm rear track and a reverse of 0.1.
     const std::pair<bool, const char*> ranges[] = {
-        {in_range(d->weight_kg, 300, 5000), "weight"},
-        {in_range(d->length_mm, 2000, 7000) && in_range(d->width_mm, 1200, 2700) && in_range(d->height_mm, 800, 2600), "dimensions"},
-        {in_range(d->wheelbase_mm, 1500, 4500) && in_range(d->front_track_mm, 1000, 2400) && in_range(d->rear_track_mm, 1000, 2400), "wheelbase or track"},
+        {in_range(d->weight_kg, 50, 5000), "weight"},
+        {in_range(d->length_mm, 1000, 7000) && in_range(d->width_mm, 800, 2700) && in_range(d->height_mm, 800, 2600), "dimensions"},
+        {in_range(d->wheelbase_mm, 700, 4500) && in_range(d->front_track_mm, 0, 2400) && in_range(d->rear_track_mm, 0, 2400), "wheelbase or track"},
         {in_range(d->front_weight_pct, 20, 80), "weight distribution"},
         {in_range(d->cd, 0.1, 1.5) && in_range(d->frontal_area_m2, 0.8, 6.0), "aerodynamics"},
         {in_range(d->ride_height_mm, 30, 400), "ride height"},
@@ -126,7 +127,7 @@ bool validate_package(const gt3r::game::ModPackage& p, db::SpecDb& db, const std
         {in_range(d->max_rpm, 1000, 25000) && in_range(d->idle_rpm, 0, 3000), "engine speed"},
         {in_range(d->output_pct, 50, 200), "output factor"},
         {in_range(d->front_torque_pct, 0, 100), "torque split"},
-        {in_range(d->final_drive, 1, 15) && in_range(d->reverse, 0.5, 8), "final drive"},
+        {in_range(d->final_drive, 1, 15) && in_range(d->reverse, 0.05, 8), "final drive"},
         {in_range(d->grip_pct, 50, 150), "tire grip"},
         {d->pokes.size() <= 64, "raw values"},
         {std::fabs(d->model_lower_mm) <= 500, "body offset"},

@@ -396,6 +396,14 @@ std::shared_ptr<Reference> string_method(const Value& self, const std::string& n
             const size_t from = std::min<size_t>(size_t(std::max(int_arg(a, 0), 0)), t.size());
             return Value::string(a.size() > 1 ? t.substr(from, size_t(std::max(int_arg(a, 1), 0))) : t.substr(from));
         });
+    // Spec II's own: whether the text begins, or ends, with another.
+    if (name == "beginWith" || name == "endWith") {
+        const bool begin = name == "beginWith";
+        return method(begin ? "beginWith" : "endWith", self, [begin](Vm&, V s, Args a) {
+            const std::string &t = s.as_string(), part = a.empty() ? std::string() : a[0].to_string();
+            return Value::integer(begin ? t.starts_with(part) : t.ends_with(part));
+        });
+    }
     if (name == "split")
         return method("split", self, [](Vm&, V s, Args a) {
             const std::string& t = s.as_string();

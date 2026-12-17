@@ -219,6 +219,34 @@ TEST(net_lobby_conditions) {
     CHECK(pump({&p.a, &p.b}, [&] { return b.mine().sync == 2 && a.member(1).sync == 2 && a.waiting_for().empty(); }));
 }
 
+// Spec II with the PSP cars patch beside Spec II without it: the patch's cars race only once every player has it.
+TEST(net_lobby_psp_cars) {
+    CHECK(net::psp_patch_car("enzo_ferrari_02") && net::psp_patch_car("slr_mclaren_03") && !net::psp_patch_car("nsx_r_02"));
+    net::Member m;
+    m.disc = net::SpecIIDisc::PspCars, m.choice = some_choice(), m.player_limit = 8, m.limits.tires = 5;
+    for (const bool host : {true, false}) {
+        const std::optional<net::Member> back = net::decode_member(net::encode_member(m, host));
+        CHECK(back && back->disc == m.disc && back->choice && (!host || (back->player_limit == 8 && back->limits.tires == 5)));
+    }
+    const std::string psp = "enzo_ferrari_02";
+    for (const bool guest_has_it : {false, true}) {
+        Pair p;
+        CHECK(p.ok);
+        if (!p.ok) return;
+        p.a.lobby.our_disc = net::SpecIIDisc::PspCars, p.b.lobby.our_disc = guest_has_it ? net::SpecIIDisc::PspCars : net::SpecIIDisc::Plain;
+        p.a.lobby.change([&](net::Member& x) { x.disc = p.a.lobby.our_disc, x.choice = some_choice(psp.c_str()), x.sequence = 8; });
+        p.b.lobby.change([&](net::Member& x) { x.disc = p.b.lobby.our_disc, x.choice = some_choice(), x.sequence = 8; });
+        CHECK(pump({&p.a, &p.b}, [&] { return p.a.lobby.member(1).choice && p.b.lobby.member(0).choice; }));
+        for (Machine* x : {&p.a, &p.b}) {
+            CHECK(x->lobby.discs_mixed() == !guest_has_it && x->lobby.car_problem(0).empty() == guest_has_it);
+            CHECK(x->lobby.car_problem(1).empty() && x->lobby.patch_problem("nsx_r_02").empty());
+        }
+        p.a.lobby.change([&](net::Member& x) { x.choice = some_choice(); });
+        p.a.lobby.set_cpu_cars({some_choice(), some_choice(psp.c_str())});
+        CHECK(p.a.lobby.car_problem(0).empty() && p.a.lobby.cpu_problem().empty() == guest_has_it);
+    }
+}
+
 TEST(net_lobby_host_leaves) {
     Pair p;
     CHECK(p.ok);
@@ -275,6 +303,12 @@ TEST(net_lobby_identity) {
     const auto a = net::online_disc(gt4), b = net::online_disc(changed);
     CHECK(a && a->id == "gt4" && b && b->id == "gt4:0022" && !net::online_disc(pro));
     for (const auto& d : {a, b}) CHECK(d && d->name.find("Gran") == std::string::npos && d->name.find("4") == std::string::npos);
+    // Every Spec II disc meets every other, tested or not, and no Gran Turismo 4 disc.
+    for (DiscInfo specii : {gt4, changed}) {
+        specii.specii = true;
+        CHECK(net::online_disc(specii)->id == "gt4-specii");
+    }
+    CHECK(net::refusal_text("the host plays a copy of another game, you another game (Spec II); discs must match", false).find("newest") != std::string::npos);
     // The releases meet by region group: the US and Korean releases together, every other region on its own; a modified
     // copy of any of them meets only its own files.
     const auto release = [](const char* region, bool modified = false) {

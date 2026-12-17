@@ -42,10 +42,18 @@ Do not proxy the API to the public website until the directory service is instal
 
 The game's online scoreboard sends a best lap here too (message 8, answered by 9), behind the same return-routability
 cookie. The directory keeps nothing of it: it posts the time to the website's server on the same machine
-(`GT4R_SCORES_URL`, by default `http://127.0.0.1:8090/api/v1/specii/times`) and sends the answer back. Both need the same
-secret, `GT4R_SCORES_KEY` here (`/etc/gt4r-directory.env`) and `SPECII_SCORES_KEY` there; without it every time is answered
-"not available now". Twenty times a minute are taken from one address. The traffic is not encrypted, so it carries no account
-and no password: players are told apart by their Online battle name,
-and a random number the game makes at its first upload lets the website refuse a banned game under any name.
+(`GT4R_SCORES_URL`, by default `http://127.0.0.1:8090/api/v1/specii/times`) and sends the answer back: 1 kept, 2 not faster
+than the player's own, 3 refused (the text says why), 4 not available now, 5 held for the website's administrators. Both
+need the same secret, `GT4R_SCORES_KEY` here (`/etc/gt4r-directory.env`) and `SPECII_SCORES_KEY` there; without it every
+time is answered "not available now".
+
+When a run starts the game asks for a race ticket (message 10: player id, track, car; answered by 11: status, ticket). The
+directory signs the time it gave it with the same secret, so the website can tell a ticket of its own, how old it is, and
+which player, track and car it is for (`make_ticket`). The upload carries the ticket, every lap of the run and the build's
+signature. What the website checks with them is in the game's `docs/specs/scoreboard.md`.
+
+Twenty times and twenty tickets a minute are taken from one address. The traffic is not encrypted, so it carries no account
+and no password: players are told apart by their Online battle name, and a random number the game makes at its first upload
+lets the website refuse a banned game under any name.
 
 `python3 -m unittest discover server/gt4r-directory` runs its tests.

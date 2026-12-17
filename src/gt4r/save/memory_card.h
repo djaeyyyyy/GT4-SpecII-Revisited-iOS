@@ -75,6 +75,11 @@ private:
     Result save_prologue(menu::GameState& s, const std::string* title); // a new save with a title, else written over
     bool write(const std::string& file, ByteSpan data) const;
     Result update_header(menu::GameState& s, u32 serial, bool money);
+    // A garage file in the slots SpecII Revisited wrote up to 0.9.9 (Gran Turismo 4's), as the release's program has it: every
+    // slot that holds a car coded anew. The header is left to the caller.
+    Bytes converted_garage(ByteSpan garage, u32 key) const;
+    // The save's folder copied beside it on the card, once ("<folder>.0.9.9"), before its files change their layout.
+    bool keep_earlier_layout() const;
     // The Japanese release's data file in Prologue's format (is_earlier_japan_save), with no garage file.
     bool earlier_japan() const;
 };

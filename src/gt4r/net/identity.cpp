@@ -24,6 +24,9 @@ constexpr RegionGroup kGroups[] = {
     {"cn", "gt4-cn", "another game (China)", "the Simplified Chinese release"},
     {"tw", "gt4-tw", "another game (Asia)", "the Traditional Chinese release"},
 };
+// Every Spec II disc, whatever its version: the cars that differ are left to the lobby (psp_cars.h, CarBuilder::problem).
+constexpr const char* kSpecIIId = "gt4-specii";
+constexpr const char* kSpecIIName = "another game (Spec II)";
 constexpr const char* kCopyName = "a copy of another game";
 
 // The player's words for a disc a refusal names; empty for a name that is not ours.
@@ -39,6 +42,10 @@ std::string words_of(const std::string& name) {
 std::optional<gt3r::net::OnlineDisc> online_disc(const DiscInfo& info) {
     if (info.game != Game::GT4) return std::nullopt;
     gt3r::net::OnlineDisc d;
+    if (info.specii) {
+        d.id = kSpecIIId, d.name = kSpecIIName;
+        return d;
+    }
     if (info.verified && !info.modified)
         for (const RegionGroup& g : kGroups)
             if (info.region == g.region) {
@@ -55,6 +62,9 @@ std::string refusal_text(const std::string& text, bool update_required) {
     if (text.find("another version of a") != std::string::npos) return "The host plays another copy of the disc: both must be the same.";
     // "the host plays <its disc>, you <ours>; discs must match" (gt3r::net::disc_mismatch), both discs ours.
     static constexpr std::string_view kPlays = "the host plays ", kYou = ", you ", kMatch = "; discs must match";
+    // Only Spec II discs get here: one that is named otherwise is a version's before they all met (0.9.9 and earlier).
+    if (text.find(kSpecIIName) != std::string::npos)
+        return "The other player has another version of GT4 SpecII Revisited: both must have the newest one.";
     if (text.starts_with(kPlays) && text.ends_with(kMatch))
         if (const size_t you = text.find(kYou); you != std::string::npos) {
             const std::string host = words_of(text.substr(kPlays.size(), you - kPlays.size()));

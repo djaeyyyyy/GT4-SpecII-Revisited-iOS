@@ -13,6 +13,7 @@
 
 #include "formats/ps2/memcard.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -369,6 +370,84 @@ TEST(save_japan_layout) {
     CHECK(t.username == "Driver" && t.major_menu_project == "gtmode" && menu::settings_of(t).race_picture == (std::array<int, 4>{-2, 1, 4, -5}));
     CHECK(save::GameSave(dir, codes, {}, "BISCPS-17001").load(t) == save::Result::Ok);
     std::filesystem::remove_all(dir);
+}
+
+// GT4 Online's and Spec II's save (save/game_data.h Layout::Online): the small generator's outputs as a save of Spec II made
+// on the console's program decodes with, the payload's blocks at their places there, a car's record, and back.
+TEST(save_online_layout) {
+    save::Lcg g(0, save::Cipher::Online), h(0x12345678, save::Cipher::Online);
+    for (const u32 want : {0x89890088u, 0xCD4D80CCu, 0xEFC728EEu, 0x80A6DAFFu}) CHECK(g.next() == want);
+    for (const u32 want : {0xA20F368Cu, 0x7EFE2374u, 0x162DE052u, 0x932F4137u}) CHECK(h.next() == want);
+    const save::Codes codes = made_up_codes();
+    menu::GameState s = a_game();
+    s.option_defaults("us");
+    s.met_type = 2, s.options["split_race_laps"] = 7, s.options["race_color_correction"] = std::string("-2 1 4 -5");
+    s.options["entrance_addr"] = std::string("r=0;o=1;u=-1;t=-1;as=-1;so=0;vm=1;c=3;g=-1;tm=1");
+    s.major_menu_project = "gtmode";
+    const Bytes us = save::write_game(s, codes);
+    const Bytes on = save::to_layout(us, save::Layout::Online);
+    auto word = [](const Bytes& p, size_t at) { return u32(p[at]) | u32(p[at + 1]) << 8 | u32(p[at + 2]) << 16 | u32(p[at + 3]) << 24; };
+    CHECK(save::layout_of_product("BASCUS-97436") == save::Layout::Online && save::payload_size(save::Layout::Online) == 0x3A170);
+    CHECK(save::scrambled_size(0x3A170) == 237'952 && save::garage_file_size(save::Layout::Online) == 1'344'064);
+    CHECK(on.size() == 0x3A170 && word(on, 4) == u32(-s32(0x3A160)) && word(on, 0x389B0) == 0x1228 && word(on, 0x94) == 2);
+    CHECK(word(on, 0x13624) == s.garage_key && std::memcmp(on.data() + 0xE8, us.data() + 0xA4, 0x180) == 0);
+    constexpr size_t kOption = 0x389A8;
+    CHECK(word(on, kOption + 0x1104) == 7 && s32(word(on, kOption + 0x118C)) == -2 && std::memcmp(on.data() + 0x3A020, "gtmode", 7) == 0);
+    const std::optional<Bytes> back = save::from_layout(on, save::Layout::Online);
+    CHECK(back && *back == us && !save::from_layout(us, save::Layout::Online) && !save::from_layout(on, save::Layout::Us));
+    // A field the US layout has no place for stays as the file had it.
+    Bytes kept = on;
+    kept[0x98] = 0x5A;
+    CHECK(save::to_layout(us, save::Layout::Online, kept)[0x98] == 0x5A);
+    // A record: each sheet 0x18 longer, a cleared one's byte +0x169 turned over.
+    const menu::CarRecord& r = *s.garage[0].record;
+    const ByteSpan bytes(r.bytes.data(), menu::CarRecord::kSize);
+    const Bytes record = save::record_to_layout(bytes, save::Layout::Online);
+    CHECK(record.size() == 0x500 && record[0x169] == 0xFF && word(record, 0x4E0) == r.odometer());
+    CHECK(std::ranges::equal(save::record_from_layout(record, save::Layout::Online), bytes));
+    // The file, with Spec II's settings text.
+    const Bytes file = save::write_game_file(us, s, save::Layout::Online, 0x12345678);
+    CHECK(file.size() == 237'952 && !save::unscramble(file, 0));
+    const std::optional<save::FilePayload> in = save::read_file_payload(file, save::Layout::Online);
+    CHECK(in && in->layout == save::Layout::Online && in->payload == us);
+    menu::GameState t;
+    if (in) save::read_release_options(*in, t);
+    CHECK(t.option_text("entrance_addr") == s.option_text("entrance_addr"));
+}
+
+// A Spec II card: saved and loaded in its own layout; a save SpecII Revisited wrote up to 0.9.9 (Gran Turismo 4's layout under
+// Spec II's name) loads, and the next save makes it the program's, the old files kept beside it.
+TEST(save_specii_card) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "gt4r-save-test-specii";
+    fs::remove_all(dir);
+    const save::Codes codes = made_up_codes();
+    menu::GameState s = a_game();
+    s.garage[1].used = true, s.garage[1].record.emplace(), s.garage[1].record->set_odometer(777);
+    save::GameSave fresh((dir / "new").string(), codes, {}, "BASCUS-97436");
+    CHECK(fresh.save_new(s, "Game Data") == save::Result::Ok && fs::file_size(fresh.folder() + "garage") == 1'344'064);
+    menu::GameState t;
+    CHECK(save::GameSave((dir / "new").string(), codes, {}, "BASCUS-97436").load(t) == save::Result::Ok);
+    CHECK(t.username == "Driver" && t.garage[1].record && t.garage[1].record->odometer() == 777);
+
+    menu::GameState old = a_game();
+    old.money = 5'000;
+    old.garage[1].used = true, old.garage[1].record.emplace(), old.garage[1].record->set_odometer(888);
+    save::GameSave earlier((dir / "old").string(), codes);
+    CHECK(earlier.save_new(old, "Game Data") == save::Result::Ok);
+    const fs::path folder = dir / "old" / "BASCUS-97436GAMEDATA", kept = dir / "old" / "BASCUS-97436GAMEDATA.0.9.9";
+    fs::rename(dir / "old" / "BASCUS-97328GAMEDATA", folder);
+    fs::rename(folder / "BASCUS-97328GAMEDATA", folder / "BASCUS-97436GAMEDATA");
+    save::GameSave card((dir / "old").string(), codes, {}, "BASCUS-97436");
+    menu::GameState u;
+    CHECK(card.load(u) == save::Result::Ok && u.money == 5'000 && u.garage[1].record && u.garage[1].record->odometer() == 888);
+    CHECK(card.save(u) == save::Result::Ok);
+    CHECK(fs::file_size(folder / "garage") == 1'344'064 && fs::file_size(folder / "BASCUS-97436GAMEDATA") == 237'952);
+    CHECK(fs::file_size(kept / "garage") == 0x40 + 1000 * 0x500 && fs::file_size(kept / "BASCUS-97436GAMEDATA") == 0x3A0C0);
+    menu::GameState v;
+    CHECK(save::GameSave((dir / "old").string(), codes, {}, "BASCUS-97436").load(v) == save::Result::Ok);
+    CHECK(v.money == 5'000 && v.garage[0].record && v.garage[0].record->odometer() == 123'456 && v.garage[1].record && v.garage[1].record->odometer() == 888);
+    fs::remove_all(dir);
 }
 
 // Japan's language_for_unit (Option +0x10, a u32 language; the US and European programs keep three unit bytes there): the

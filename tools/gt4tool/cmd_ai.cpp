@@ -27,6 +27,8 @@
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway_gtrw.h"
 #include "gt4r/formats/replay/demonstration.h"
+#include "gt4r/menu/race_natives.h"
+#include "gt4r/race/start_rule.h"
 #include "gt4r/sim/ai/bspec_skill.h"
 #include "gt4r/sim/ai/demo_driver.h"
 #include "gt4r/sim/ai/entrant.h"
@@ -467,14 +469,16 @@ int cmd_ai(Disc& disc, const Args& args) {
             return 1;
         }
         menu::RaceRequest req;
-        req.race = e->label;
+        // (a championship's label: the field its first race enters)
+        req.race = menu::is_championship(e->label) ? sim::ai::field_race(ev, race::championship_race_code(e->label, 1), e->label) : e->label;
         const size_t seed_at = a[0] == "race" ? 3 : 2;
         const u32 seed = a.size() > seed_at ? u32(std::strtoul(a[seed_at].c_str(), nullptr, 0)) : 1;
         const std::vector<sim::ai::GridEntry> grid = sim::ai::grid_for(ev, req, seed);
         if (a[0] == "event") {
             print_event(*e);
-            const std::vector<db::Opponent> pool = ev.pool(*e);
-            std::printf("  pool of %zu:\n", pool.size());
+            const std::optional<db::RaceEvent> from = ev.event(req.race);
+            const std::vector<db::Opponent> pool = ev.pool(from ? *from : *e);
+            std::printf("  pool of %zu (%s):\n", pool.size(), req.race.c_str());
             for (const db::Opponent& o : pool) std::printf("    %-36s %-30s parts %-30s settings %s paint %d\n", o.enemy.c_str(), o.car.c_str(), o.parts.c_str(), o.param.c_str(), o.paint);
             std::printf("  drawn (seed %u):", seed);
             for (const auto& g : grid) std::printf(" %s", g.car.c_str());

@@ -1,10 +1,75 @@
-# GT4 SpecII Revisited (next)
+# GT4 SpecII Revisited 1.0.0-rc1
 
-- **"PSP cars" patch for Spec II:** its 33 cars work. The Mazda Furai, both Corvette ZR1s and the RX-7 GT-Limited no longer stop the race (four more of its cars had the same fault in their models), and the RX-7 Infini III has its model
-- **FPV GT without stripes:** it has its model again, on every Spec II disc
-- **Mod makers' dealerships (Porsche, Maserati, GMC and others):** no more script error. The page shows the maker's own logo, its tune shop and photos of its cars, where it was black or kept the logo and picture of the dealer you visited before. A maker's file may name its own photos (`photos`)
-- **Prize Car Randomizer:** your mods' cars are among the prizes, beside every car of the disc
-- **Online scoreboard:** turn on Settings > Disc & saves > Online scoreboard, and the game asks after a race whether to upload your best lap. The 20 fastest laps of every track are at gtmods.site/gt4-re-specii/leaderboards, by track, car class, drivetrain and car. Your name there is the one set in Online battle. Off until you turn it on
+## ⚠️ ONLINE PLAY NOW NEEDS 1.0.0-rc1 OR NEWER
+
+**EVERYONE YOU RACE ONLINE MUST UPDATE TO THIS VERSION. OLDER VERSIONS (0.9.9 AND BEFORE) CAN NO LONGER CREATE OR JOIN ONLINE SESSIONS, AND YOU WILL NOT SEE THEIR SESSIONS IN THE LIST. OFFLINE PLAY IS NOT AFFECTED.**
+
+The game will tell you about this update when it starts. This version calls itself 1.0.0 in the game.
+
+## Which disc image do I need?
+
+The game now only starts with **Gran Turismo 4 Spec II**. There are four kinds of Spec II image that work. Spec II is a patch that is put on top of the **Gran Turismo 4 Online Public Beta** disc, so you need one of these:
+
+1. **Spec II made from the USA Online Beta** (SCUS-97436)
+2. **Spec II made from the Japan / South Korea Online Beta**
+3. **Number 1 with the PSP cars patch** added on top
+4. **Number 2 with the PSP cars patch** added on top
+
+Any other image (plain Gran Turismo 4, Prologue, the Online Beta without Spec II, and so on) is refused, and the game tells you which ones work. Your Spec II disc from before is remembered.
+
+**Online with the PSP cars:** everyone with any of the four images can race each other online. But the **PSP patch's extra cars can only be used in a lobby where every player has a PSP-cars-patched image**. If even one player in the lobby has plain Spec II, the PSP cars can't be picked.
+
+## New: online leaderboard (Time Attack against everyone)
+
+After you drive, the game asks if you want to upload your best lap to the online leaderboard:
+
+**https://gtmods.site/gt4-re-specii/leaderboards**
+
+- It shows the **20 fastest laps on every track**. You can sort it by track, car class (GT300, GT500, rally), drivetrain (FF, FR, MR, RR, 4WD), car, and **stock or tuned**.
+- **You race offline and your time goes online.** You don't need to be in an online race. It works after a race, time trial or free run in **Arcade mode**, and after a race, championship or **practice in GT Mode (Simulation)**.
+- **Use practice as a Time Attack mode:** go to an event in GT Mode, pick Practice, drive as many laps as you like, then leave. Your best lap is offered for the leaderboard, so you can set times against everyone else's.
+- **Stock and tuned are kept apart:** a car with upgraded parts, changed settings or different tyres is marked "Tuned". A stock car's time and a tuned time on the same track and car are separate entries, so a tuned lap never replaces your stock one. Driving aids like TCS and ASM don't count as tuning.
+- **Only the disc's own cars count:** Spec II's cars and the PSP patch's cars. Mod cars and hybrid cars (from GT Mod Manager or anywhere else) can't be uploaded.
+- **Your name on the leaderboard is the name you set in the Online battle menu.** Set a name there first (anything but the default "Player1"), or the game will remind you.
+- **It's on by default and it always asks first.** To turn it off: press **Select** to open the Revisited menu, then **Settings > Disc & saves > Online scoreboard > Upload best laps > Off**.
+- **Fair play:** the server checks every upload. It needs a race ticket the game gets when the race starts, all the laps you drove, and an official build of the game. Impossible times are refused, and very suspicious ones wait for a person to look at them before they show up. Unofficial or self-built copies of the game can't upload.
+
+## Your saves and memory cards: what to know
+
+- **Saves from PCSX2 and ARMSX2 now work.** Import your memory card (Saved games > Import), and your Spec II save loads with its cars, tuning, money and records.
+- **You don't need to do anything with your old saves.** Saves from 0.9.9 and before still load. The first time you save, the save is changed to Spec II's own format. **After that, 0.9.9 and older can't read it**, so don't go back to an old version with it. A copy of your old save files is kept, in a folder whose name ends in `.0.9.9`, next to the save.
+- **A save made here can go back to PCSX2 or ARMSX2.** It's in the same format Spec II uses there.
+- **If you're in the middle of a GT300, GT500, Clubman or Eight Cylinder championship:** it keeps the wrong opponent cars it was saved with. Retire from it and enter it again to get the right cars.
+
+## Fixed and changed
+
+**Spec II**
+- **Prize money:** the page after a race shows your prize amount again (it showed "C.--"), and adds it to your credits
+- **Championship opponents:** the JGTC GT300 and GT500 championships and the Clubman championship race their own cars again, instead of random cars. The Eight Cylinder championship picks from its whole list instead of five of the same car
+- **Event Synthesizer:** the race length you choose is the length you race, and the prize is paid by it. Spec II's lap multiplier works the same way. The "all categories" choice now really gives you opponents from every category
+- **PSP cars patch:** all its 33 cars work. The Mazda Furai, both Corvette ZR1s and the RX-7 GT-Limited no longer stop the race, and the RX-7 Infini III has its model again
+- **FPV GT without stripes:** has its model again on every Spec II disc
+- **Mod makers' dealerships** (Porsche, Maserati, GMC and others): no more script error. The page shows the maker's own logo, tuner and car photos
+- **Prize Car Randomizer:** cars from your mods can be won too, as well as every car on the disc
+- **Own disc setting:** the disc chosen in Spec II Revisited is no longer shared with GT4 Revisited, so changing one doesn't change the other
+- **Mod cars online:** a car you don't have is downloaded from the mod server (gtmods.site), which is much faster than from the other player
+- **Nitrous:** one control on every device, and it only fires where it's bound
+
+**From GT4 Revisited (the game this is built on)**
+- **Mod cars (thanks @MrGarapablo):** mod cars show up on their brand's dealer lists like the disc's cars; a mod car's maker can name a tuner whose shop sells it; mod car bodies can animate parts like spoilers with the car's speed; mod events work in more places (regional, Endurance, Rally and one-make lists) with time limits, entry limits and tyre rules; Arcade mode shows mod cars' logos
+- **Championships:** a championship of mod races keeps its own start rules in every race; the grid is right with fewer than six cars, and the last Next button works
+- **Driving Missions:** the 1 Lap Magic missions (25-34) show each car's waiting countdown again (thanks @keylimesoda)
+- **Race display:** the wrong-way sign blinks in the race; the rev counter's numbers, red zone and needle match the original; the B-Spec Race Monitor shows each car's latest lap time; the clutch gauge has its place in both race displays
+- **Race starts and menus:** cars are hidden during the scenic shots before a race; you can't switch cameras during the opening shots and the trackside sound stays; a rolling start's opening shots fade into your view; result car icons are drawn correctly; menus don't react while a page is fading
+- **Replays:** a timeline, frame-by-frame stepping, seeking, a 10-second jump back and playback speed; memory card replays get photo mode and video export; the replay script error is fixed
+- **New: video export to MP4 (thanks @gtpdz and @matt-pulsipher):** record a replay as a video, with motion blur, anti-aliasing, depth of field, sound and music, and a choice of camera
+- **Graphics:** optional HDR, ambient occlusion, depth of field, motion blur and better lights and shadows (cinema settings); car headlights light up the road and cast shadows; smoother sun and lamp glare that cars block; tyre smoke and spray blend like the original; a setting for car reflections (per pixel or per triangle) and for the car's look in menus; the Nordschleife's distant barriers have no seams; the RX-8 Concept LM's windscreen reflection is fixed
+- **Menu movies** play at their full smoothness
+- **License tests:** the demonstrations use the original's cameras and sound
+- **Speed:** much faster on Adreno 619 phones; loading from the disc no longer stutters the game; sounds load in the background
+- **Clutch and H-pattern shifter:** the clutch only works on cars that have one; it's kept in saved replays
+- **Settings:** the 3D renderer's Automatic choice says which renderer it picked
+- **Crash logs** say what was happening, to help fix crashes you report
 
 # GT4 SpecII Revisited 0.9.9
 

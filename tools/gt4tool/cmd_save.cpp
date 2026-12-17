@@ -1,6 +1,7 @@
 // gt4tool save: Gran Turismo 4's saved game on a memory card (docs/formats/save.md).
 //
 //   gt4tool save <disc> show <card folder>          the game in a card's folder (BASCUS-97328GAMEDATA/ inside it)
+//   gt4tool save <disc> resave <card folder>        the game loaded and saved again, in the release's layout
 //   gt4tool save <disc> payload <card folder> <out>  the game data file's payload, unscrambled
 //   gt4tool save <disc> new <out>                    a new game's payload as the program's constructors make it
 //   gt4tool save <disc> card <card folder> [name]    a new game saved in a card's folder
@@ -75,7 +76,7 @@ int cmd_save(Disc& disc, const std::vector<std::string>& a) {
             if (!e) return std::nullopt;
             return disc.volume().read(*e);
         };
-        save::GameSave card(a[1], save::database_codes(db), read);
+        save::GameSave card(a[1], save::database_codes(db), read, disc.info().product);
         menu::GameState s;
         s.username = a.size() >= 3 ? a[2] : "Player", s.money = 10000;
         const save::Result r = card.save_new(s, "Game Data");
@@ -100,10 +101,19 @@ int cmd_save(Disc& disc, const std::vector<std::string>& a) {
         if (!r.ok) std::fprintf(stderr, "error: %s\n", r.error.c_str());
         return r.ok ? 0 : 1;
     }
+    if (what == "resave" && a.size() >= 2) {
+        db::SpecDb db = open_db(disc);
+        save::GameSave card(a[1], save::database_codes(db), {}, disc.info().product);
+        menu::GameState s;
+        save::Result r = card.load(s);
+        if (r == save::Result::Ok) r = card.save(s);
+        std::printf("%s: %s\n", card.folder().c_str(), save::result_name(r));
+        return r == save::Result::Ok ? 0 : 1;
+    }
     if (what == "import" && a.size() >= 3) {
         std::ifstream in(a[1], std::ios::binary);
         const Bytes image((std::istreambuf_iterator<char>(in)), {});
-        const save::CardImageResult r = save::import_card(image, a[2]);
+        const save::CardImageResult r = save::import_card(image, a[2], disc.info().product);
         for (const std::string& f : r.folders) std::printf("on the card: %s\n", f.c_str());
         std::printf("%s\n", r.message.c_str());
         return r.ok ? 0 : 1;
@@ -115,7 +125,7 @@ int cmd_save(Disc& disc, const std::vector<std::string>& a) {
             base = Bytes((std::istreambuf_iterator<char>(in)), {});
         }
         std::string why;
-        const Bytes image = base ? save::export_card(a[1], ByteSpan(*base), &why) : save::export_card(a[1], std::nullopt, &why);
+        const Bytes image = base ? save::export_card(a[1], ByteSpan(*base), &why, disc.info().product) : save::export_card(a[1], std::nullopt, &why, disc.info().product);
         if (image.empty()) {
             std::fprintf(stderr, "error: %s\n", why.c_str());
             return 1;
@@ -125,16 +135,16 @@ int cmd_save(Disc& disc, const std::vector<std::string>& a) {
     }
     if ((what == "show" || what == "payload") && a.size() >= 2) {
         db::SpecDb db = open_db(disc);
-        save::GameSave card(a[1], save::database_codes(db));
+        save::GameSave card(a[1], save::database_codes(db), {}, disc.info().product);
         if (what == "payload") {
-            std::ifstream in(card.folder() + "BASCUS-97328GAMEDATA", std::ios::binary);
+            std::ifstream in(card.folder() + save::game_folder_name(disc.info().product), std::ios::binary);
             const Bytes file((std::istreambuf_iterator<char>(in)), {});
-            const std::optional<Bytes> p = save::unscramble(file, 0);
+            const std::optional<save::FilePayload> p = save::read_file_payload(file, save::layout_of_product(disc.info().product));
             if (!p) {
                 std::fprintf(stderr, "error: the game data file does not decode\n");
                 return 1;
             }
-            return a.size() >= 3 && write_file(a[2], *p) ? 0 : 1;
+            return a.size() >= 3 && write_file(a[2], p->release) ? 0 : 1;
         }
         menu::GameState s;
         const save::Result r = card.load(s);
@@ -151,19 +161,28 @@ int cmd_save(Disc& disc, const std::vector<std::string>& a) {
         }
         // The game written again from the state: the same payload when every block is understood or kept.
         {
-            std::ifstream in(card.folder() + "BASCUS-97328GAMEDATA", std::ios::binary);
+            std::ifstream in(card.folder() + save::game_folder_name(disc.info().product), std::ios::binary);
             const Bytes file((std::istreambuf_iterator<char>(in)), {});
-            const std::optional<Bytes> p = save::unscramble(file, 0);
+            const std::optional<save::FilePayload> in_file = save::read_file_payload(file, save::layout_of_product(disc.info().product));
+            const std::optional<Bytes> p = in_file ? std::optional<Bytes>(in_file->payload) : std::nullopt;
             menu::GameState t = s;
             t.garage_serial = p && p->size() >= 0x135FC ? u32((*p)[0x135F8] | (*p)[0x135F9] << 8 | (*p)[0x135FA] << 16 | (*p)[0x135FB] << 24) : 0;
             const Bytes again = save::write_game(t, save::database_codes(db));
+            if (in_file && in_file->layout != save::Layout::Us) {
+                // (The release's own layout made again from the state, its fields that the state does not name from the file.)
+                const Bytes release = save::to_layout(again, in_file->layout, in_file->release);
+                size_t differ = 0, first = 0;
+                for (size_t i = 0; i < release.size() && i < in_file->release.size(); ++i)
+                    if (release[i] != in_file->release[i] && !differ++) first = i;
+                std::printf("the release's payload again: %zu bytes differ%s\n", differ, differ ? (", the first at " + std::to_string(first)).c_str() : "");
+            }
             std::printf("written again: %s\n", p && std::equal(again.begin(), again.end(), p->begin()) ? "the same bytes" : "different");
         }
         std::printf("available: %zu cars, %zu courses%s; favorites %zu cars, %zu courses\n", s.available_cars.size(), s.available_courses.size(),
                     s.all_available ? " (all)" : "", s.favorite_cars.size(), s.favorite_courses.size());
         return 0;
     }
-    std::fprintf(stderr, "usage: gt4tool save <disc> show <card folder> | payload <card folder> <out> | new <out> | card <card folder> [name] | import <card image> <card folder> | export <card folder> <out image> [base image] | progress <data folder> [name] [credits]\n");
+    std::fprintf(stderr, "usage: gt4tool save <disc> show <card folder> | payload <card folder> <out> | new <out> | card <card folder> [name] | resave <card folder> | import <card image> <card folder> | export <card folder> <out image> [base image] | progress <data folder> [name] [credits]\n");
     return 2;
 }
 

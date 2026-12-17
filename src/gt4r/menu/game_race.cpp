@@ -9,6 +9,7 @@
 #include "gt4r/menu/race_natives.h"
 #include "gt4r/menu/prologue_passcode.h"
 #include "gt4r/menu/prologue_license.h"
+#include "gt4r/race/start_rule.h"
 #include "gt4r/sim/car_spec.h"
 #include "gt4r/sim/pit_tires.h"
 #include "gt4r/sim/showroom.h"
@@ -263,6 +264,10 @@ std::optional<std::vector<int>> championship_start_places(Runtime& rt, const std
     return championship_grid_places(rt, entries);
 }
 
+bool is_championship(const std::string& label) {
+    return label.size() >= 6 && label.compare(label.size() - 2, 2, "00") == 0 && series_race_count(label) > 0;
+}
+
 bool championship_kept(const GameState& s) { return s.suspended && !s.series.label.empty() && s.series.label == s.suspended_racecode; }
 
 void record_championship_field(Runtime& rt, const std::vector<std::pair<std::string, int>>& cars) {
@@ -281,8 +286,10 @@ bool resumed_championship_field(Runtime& rt, RaceRequest& q) {
     if (!n || q.sequence != "championship" || !championship_kept(s) || q.overwrite_enemy_num > 0 || s.series.entrants.size() < 2) return false;
     Database& d = n->db();
     std::vector<std::pair<std::string, int>> pool;
-    for (const std::string& label : db::race_labels(q.race, rt.region()))
-        if (pool.empty() && !label.empty()) pool = race_entries(d, label);
+    // (the pool its first race drew them from, else the series' own: sim::ai::field_race)
+    for (const std::string& code : {race::championship_race_code(q.race, 1), q.race})
+        for (const std::string& label : db::race_labels(code, rt.region()))
+            if (pool.empty() && !label.empty()) pool = race_entries(d, label);
     std::vector<bool> taken(pool.size());
     RaceRequest out = q;
     out.entries.assign(1, q.car), out.entry_paints.assign(1, -1), out.entry_enemies.assign(1, std::string());
@@ -523,11 +530,6 @@ s64 Runtime::race_finished(const RaceResult& r) {
     DayEvent day;
     bool sequence_day = false; // the day is the sequence's, put when it ends
     s64 prize = 0;
-    std::vector<s64> payouts;
-    // If a previous result script skipped incMoney and another race starts
-    // before the sequence's normal end hook, finish its fallback payout here.
-    for (const s64 amount : s.race_session.paid_prizes_pending) s.money += amount;
-    s.race_session.paid_prizes_pending.clear();
     switch (r.kind) {
     case RaceResult::Kind::Event: {
         // 0x114498: not finished, no prize, a race counted as such; finished, the place's
@@ -541,7 +543,6 @@ s64 Runtime::race_finished(const RaceResult& r) {
         } else {
             const int p = std::clamp(place, 0, 15);
             prize = prize_of(p);
-            if (prize > 0) payouts.push_back(prize);
             if (p < 6) ++s.rank_counts[size_t(p) + 1];
             s.total_prize_money += prize;
             if (!r.watched && r.score >= 0) unit_score(w, r.score);
@@ -644,8 +645,6 @@ s64 Runtime::race_finished(const RaceResult& r) {
         }
         // (The race's prize and the grand prize are paid apart: the scripts pay `prize` and `GrandPrize` each.)
         s.total_prize_money += prize + grand;
-        if (prize > 0) payouts.push_back(prize);
-        if (grand > 0) payouts.push_back(grand);
         work.set("prize", s32(prize));
         break;
     }
@@ -660,7 +659,6 @@ s64 Runtime::race_finished(const RaceResult& r) {
         // the score; the diary's mission day (place, note 15, time).
         const int p = std::clamp(place, 0, 15);
         prize = prize_of(p);
-        if (prize > 0) payouts.push_back(prize);
         s.total_prize_money += prize;
         if (recorded) unit_result(w, 3, u32(p));
         if (r.score >= 0) unit_score(w, r.score);
@@ -723,12 +721,6 @@ s64 Runtime::race_finished(const RaceResult& r) {
         day.type = 8, day.b3 = u8(r.course_kind), day.b1 = u8(r.finished ? 0 : 15), day.b2 = 14, day.word = r.finished ? r.time_ms : kNoTime;
         day.code = d.code(kCourseTable, r.course);
         break;
-    }
-    // Let the result script's incMoney call apply the payout so its prize
-    // animation can run. A script that omits the call is handled when the race
-    // sequence ends (or another result starts).
-    for (s64 amount : payouts) {
-        s.race_session.paid_prizes_pending.push_back(amount);
     }
     // The course rankings (Gran Turismo 4's; Prologue keeps its own). A driven run (mode 0; a B-spec run's sequence inserts
     // nothing) whose best lap beats the sequence's best: the time trial's (0x112620 -> 0x113320) and the free run's (0x116E20

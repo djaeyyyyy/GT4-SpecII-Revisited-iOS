@@ -1,16 +1,19 @@
 # Playing GT4 SpecII Revisited
 
-GT4 SpecII Revisited runs Gran Turismo 4 from your own disc image. This page says how to start, how to
-play, what works and what does not yet. It describes the US disc (SCUS-97328); the European (SCES-51719), Japanese
-(SCPS-17001), Korean (SCKA-30001), Simplified Chinese (SCCS-60002) and Traditional Chinese (SCAJ-30007) discs and the
-Japanese (SCPS-15055) and Traditional Chinese (SCAJ-20066) Prologue discs start the same way. The European disc asks for its language (English,
-Français, Deutsch, Italiano, Español) when there is no saved game and sets the units by it; a saved game keeps its
-language, and the options' Language changes it.
+GT4 SpecII Revisited runs Gran Turismo 4 Spec II from your own disc image. This page says how to start, how to
+play, what works and what does not yet. It plays only these images, and starts neither the game nor an online battle from any other:
+
+- Gran Turismo 4 Spec II
+- Gran Turismo 4 Spec II with the PSP cars patch
+
+Both are made from the Gran Turismo 4 Online Public Beta image, the USA one or the Japan / South Korea one, by applying the Spec II patch.
+The Online Beta without the patch, the Gran Turismo 4 and Prologue releases (GT4 Revisited plays those) and other games
+are refused with a message that names the images that can be used. Where this page speaks of the other releases it is GT4 Revisited's text.
 
 ## Starting
 
 1. Start `gt4r`. Without a disc it asks for one: *Choose a disc image* (Enter or Cross) opens a file window for
-   your Gran Turismo 4 or Gran Turismo 4 Prologue disc image (`.iso`, or `.chd` made from one), or drop the file
+   your Spec II disc image (`.iso`, or `.chd` made from one), or drop the file
    on the window (on Android the system's file picker; on iOS the Files app's picker, the image anywhere it reaches and
    read where it is). Nothing is copied from the disc; the game's files are read from the image as they are needed.
    The disc images opened before that are still there are offered below it. A file that cannot be played says
@@ -20,7 +23,8 @@ language, and the options' Language changes it.
 2. With a disc chosen, the game starts as the console does, without its questions about a memory card. The first
    time, it asks for your name (the game's own name entry; your game is made then, so everything from the start is
    saved); then the Polyphony Digital logo, the opening movie (any button skips it), the title. The disc is remembered:
-   the next launch goes straight there. `gt4r <disc image>` starts with that disc.
+   the next launch goes straight there. `gt4r <disc image>` starts with that disc. The discs are remembered in
+   `specii-discs.ini` in the data folder, apart from GT4 Revisited's (its `config.ini`, in the same folder): each game starts its own disc.
 3. Your saved games, options and replays are kept in the app's data folder (on macOS
    `~/Library/Application Support/GT4Revisited/GT4Revisited/`; on iOS the app's Documents, in the Files app On My
    iPhone › GT4 SpecII Revisited; a `portable.ini` beside the program
@@ -92,7 +96,7 @@ Triangle and Square go back). In races, unless you change it:
 | Change view | Triangle (Y), Select | C, Tab | Select |
 | Look back | right stick pressed | X | the direction buttons' Down; a touch screen's REAR (held) |
 | Look around (in-car and chase views) | right stick | Home, End, Page Up, Page Down | a finger dragged sideways on a touch screen, clear of the buttons |
-| Nitrous | R1, direction buttons' Down | F | R2 button (Controls: *Nitrous*); a touch screen's NOS |
+| Nitrous | R1 | F | R2 button (Controls: *Nitrous*); a touch screen's NOS |
 | The driving line (the B and A license tests, Prologue's lessons 1 to 25) | direction buttons' Down (*Gran Turismo 4* controls: R3) | | R3; a touch screen's racing line button |
 | Pause | Start | Escape, P | Start |
 
@@ -100,12 +104,12 @@ With a manual gearbox, Settings → Controls also lets you bind a **Clutch** ped
 **Gear 7** gates. Gear gates step through the gearbox one shift at a time; selecting reverse uses the throttle to back up
 while Gear R is held. Gear controls are unbound by default. When a clutch is bound, the pedal controls the clutch's
 open, slipping and engaged states. The **Clutch starts to grip at** and **Clutch fully engaged at** sliders set the
-pedal's slipping range; without a clutch binding, GT4R operates the clutch for you.
+pedal's slipping range; without a clutch binding, GT4R operates the clutch for you. Cars without a gearbox of steps
+(stepless, one-speed and hybrid boxes) and electric cars work their own clutch: on those the pedal does nothing.
 The pedal works as in GT3 Revisited: pressed home it opens the clutch, let out it pulls the car away on the engine's torque,
-and the engine never stalls. With a clutch bound and a manual
-gearbox the race display shows how far the clutch is pressed in: a blue bar under the speed in *Gran Turismo 4*, and in
-*Prologue* the pedal monitor at the bottom left with a "C" box beside the brake and the throttle. Without a clutch binding
-the display is unchanged.
+and the engine never stalls. With a clutch bound and a manual gearbox the race display shows how far the clutch is pressed
+in: a blue bar under the speed in *Gran Turismo 4*, and in *Prologue* the pedal monitor at the bottom left with a light blue
+"C" box beside the brake and the throttle. Without a clutch binding, and in replays, the display is unchanged.
 
 Menus on a keyboard: arrows move, Enter (or W) is Cross, Escape and Backspace Triangle, Space Circle, S Square,
 Q and E L1 and R1, Z and C L2 and R2, P Start, Tab Select. On the name entry a keyboard types: each letter presses the
@@ -158,7 +162,7 @@ rotation = 900           ; how far your wheel turns, lock to lock, as its own dr
 ```
 
 **Settings** (the home screen) has pages for the display, the sound, the controls, the disc and the saves, and the mods.
-Every change is applied at once and kept in `config.ini`; the 3D renderer is taken at the next start (the row says so).
+Every change is applied at once and kept in `config.ini`; the 3D renderer is taken at the next start (the row says so, and names what Automatic took: Vulkan, OpenGL ES or the 2D pages only).
 
 - *Display*: window or full screen; the aspect ratio (Fill the screen, the default on every platform: races and
   replays fill it whatever its shape, and the game's pages stay 4:3 in the middle; or 16:9 or 4:3 throughout); *Stretch images to 16:9*
@@ -166,8 +170,17 @@ Every change is applied at once and kept in `config.ini`; the 3D renderer is tak
   or On, or Off. Each of the mod's pictures drawn narrow is drawn 4/3 wider about its middle, in its shape; the pages, the
   race display's layout and course map, the race's menus (pause, pit, results, Race Monitor), the 3D views and every other picture stay as they are); vsync; the frame rate (the display's, or about 60 on a faster one); a frame
   rate counter; gamma over the whole picture; anti-aliasing; anisotropic filtering; the 3D views' resolution, and
-  whether it is lowered while the GPU is too slow; the menus' cars and prizes at the 3D resolution or the
-  console's 640x448; the draw distance in races (Original: the game's own; Unlimited: the rest of the course too, in races and replays, for
+  whether it is lowered while the GPU is too slow; *Tire smoke quality*, the tire smoke on the few courses whose data divides its picture (Tsukuba
+  Circuit in the wet among them): Full, or Reduced (a quarter of the view's width and height, less work for
+  the GPU while smoke covers the screen), Automatic by default (Reduced on phones and tablets); *Car reflection method*: Per pixel (each spot of the paint
+  and glass reflects as strongly as the game's own weight there says, for a little more GPU time; not on OpenGL ES, where they
+  are drawn per triangle and the row says so) or Per triangle (that weight estimated over each triangle as the car loads),
+  Automatic by default (per pixel on computers, per triangle on phones and tablets; the choice shows which). The cars in
+  races and in the menus take it as they load; Per pixel chosen after a start with Per triangle takes effect at the next
+  start; the menus' cars and prizes at the 3D resolution or the
+  console's 640x448; *Menu car reflections* (the floor's reflection of the car, its shadow on the stage and the Arcade
+  backdrop): Enhanced (the page's size, anti-aliased) or Original (at most 640x480, without anti-aliasing, as the console
+  draws them: less work for the GPU), Automatic by default (Original on phones and tablets); the draw distance in races (Original: the game's own; Unlimited: the rest of the course too, in races and replays, for
   more work each frame); showroom wheels in races (cars up close get the detailed rims and tires of the car menus; off: the race
   wheels, flat rims with painted spokes; on except on phones and tablets); the 3D renderer.
 - *Audio*: the output device; the music's and the effects' volume, on top of the game's own options (both at 100% to start, so the
@@ -210,7 +223,10 @@ texture_compression = off ; on: large textures without transparency (mod cars, t
                          ;   (tried on the GPU first: one that draws them wrong keeps them uncompressed)
 render_scale = auto      ; auto | 0.5 .. 4.0
 dynamic_resolution = off ; on | off
+smoke_picture = auto     ; auto (phones and tablets: smaller) | full | smaller (Tire smoke quality: Full, Reduced)
+car_reflection_method = auto ; auto (phones and tablets: triangle) | pixel | triangle
 menu_models = screen     ; screen (at the 3D resolution) | console (640x448)
+menu_car_stage = auto    ; auto (phones and tablets: smaller) | full | smaller (Menu car reflections: Enhanced, Original)
 gpu = auto               ; auto | gles | gles_driver | off
 texture_packs = on       ; on | off
 car_detail = original    ; original (the game's own rule) | high (more while the frame rate holds) | full (every car's nearest model)
@@ -260,19 +276,32 @@ race display picture drawn larger than the original takes the original's place o
 liveries are not read.
 
 **Mod events** are `events/<name>.ini` files in a mod, in GT3 Revisited's format (its modding guide's "Adding events"). A
-series joins the end of a hall's list in Gran Turismo mode: the Professional Hall for a `league` naming "professional" or
-"pro" (`r/pro/pro`), the Extreme Hall for "extreme", else the Beginner Hall. It is a championship of its races
+series joins the end of the Gran Turismo mode list selected by `[event] league`: `beginner` (default), `professional`
+(`r/pro/pro` also works), `extreme`, `japanese`, `american`, `european`, `endurance`, `rally` or `dealer:<key>`.
+For example `league = dealer:ford` enables the Event button even if Ford has no events on the disc. In the event
+creator choose **Hall → One-make**, then **Dealer**. Placement does not restrict cars: set **Car rules** (`[entry] allowed`)
+and the opponents separately. Rally uses the game's A-Spec layout without a banner. The game's own rally events are one
+car against one rival on a dirt or snow course, with dirt or snow tires required: for one like them set `cars = 1` in
+each race and choose a dirt or snow course (its tires are then required without a `tires` key). Every destination supports a championship
 (`championship = yes`) or single races. The Mods screen lists each mod's events with their hall and number of races, or
 why one is not in the game, and what of its file this game does otherwise.
 
 - **The event**: `title`, `description` (the event's page), `picture` (its banner, 640 x 285 shown), `icon` (its ticket on
   the hall's page, 296 x 132 shown), `prizes` (credits by place), `bonus`, `points` (a championship's points by place; the
   game's 10, 6, 4, 3, 2, 1 without them) and `base` (a race of the disc whose rules fill what the file leaves out; without
-  one, the first race of the hall's first series: the Sunday Cup's, the Clubman Cup's or the GT All Stars'). There is no
+  one, the Clubman Cup in Professional, GT All Stars in Extreme, in Endurance and Rally the disc's first race of the hall run
+  over a number of laps (Grand Valley 300 km and Citta d'Aria's first rally race on the US disc), and the Sunday Cup
+  elsewhere). Without a `picture`, the event's flyer is its base race's. There is no
   entry fee, as for the game's own events. `prize_cars`: the first car is the event's prize, given on the map's present
-  page once the event is won, as the game's own events' cars are (this game has no roulette of prize cars).
+  page once the event is won, as the game's own events' cars are (this game has no roulette of prize cars). It may be a
+  mod car of another mod, one sold at no dealer (`[dealer] for_sale = no`) too: a car pack and an event pack together.
 - **`[entry]`**: `license` (this game has no R license: R asks for the S license), `drivetrain`, `aspiration`, `cars`
-  (`stock` is production cars, `race` race cars; this game has no rule for tuned cars) and `allowed`.
+  (`stock` is production cars, `race` race cars; this game has no rule for tuned cars) and `allowed`. This game's own
+  limits, which the event's page checks as it checks the game's events: `tires` (`any`, `standard`, `sports` for standard
+  or sports tires, `dirt`, `snow`; without the key a race on a dirt course asks for dirt tires and one on snow for snow
+  tires, as the game's rally races there do), `years` (model years: `1970-1979`, `-1979`, `1990-`), `min_power` (PS, in steps of 10),
+  `max_weight` (kg, in steps of 10), `max_length` (mm, in steps of 100) and `country` (`japan`, `usa`, `uk`, `italy`,
+  `france`, `germany`, `europe`). The file's limits replace the base race's.
 - **The opponents**: `[field] opponents` and a single race's own `opponents` (a championship's races all race the field).
   A car label there is the car as sold, a label of the disc's opponents (`gt4sample_megane_20_ide_00`) that opponent with
   its parts and settings, `tune:<name>` the car of `[tune:<name>]` with its parts. Tune parts are GT3 Revisited's tune
@@ -281,7 +310,9 @@ why one is not in the game, and what of its file this game does otherwise.
   weight reduction, racing brakes, brake controller, ASM (`sms_on`), TCS, and tires (GT3 Revisited's grades, or this game's
   `tir_n1` to `tir_r5`, `tir_dirt`, `tir_snow`); a part the car cannot take is left as it was. Without any opponent
   found, the base race's opponents race.
-- **`[race1]` to `[race10]`**: `course` (a course label of this disc), `laps`, `cars` (the grid is six at most, as the
+- **`[race1]` to `[race10]`**: `course` (a course label of this disc), `laps`, `time_limit` (minutes, up to 1440: the
+  race runs until the time is over, then ends as the leader next crosses the line, and its laps are not used; as the
+  game's timed endurance races, fuel and tire wear count where the course counts fuel), `cars` (the grid is six at most, as the
   game's save keeps six drivers), `skill` (the drivers' pace of Arcade's Easy, Normal or Hard race; `professional` is
   Hard's), `start` (`standing` from the grid, `rolling` at the course's speed or 80 km/h), `tire_wear` (wear runs only on
   courses that count fuel), `catch_up` (`off`; no race of this game has catch-up, so `on` leaves none), `grid` (`listed`:
@@ -296,9 +327,9 @@ results and prize cars given are saved with the game, in a file beside the save 
 `pictures/<name>_icon.png`. It offers what the open disc has: its courses, its cars (mod cars too), each car as sold, as
 one of Gran Turismo mode's races fields it ("As in Sunday Cup") or tuned with the tune shops' parts that fit it, and each
 race's room for opponents (at most five). An event's page has its title, description, banner and ticket (any PNG,
-cropped to fit), its hall, single races or a championship, its car rules (license, type, drivetrain, engine and a list of
-the cars allowed), its prizes (by place, the champion's bonus, the points, a prize car and its color), its opponents and
-its races. A race's page has its course, laps, the drivers' skill, its own opponents or the event's, how many race you,
+cropped to fit), its hall, single races or a championship, its car rules (license, type, drivetrain, engine, tires (the course's by default), country,
+power, weight, length, model years and a list of the cars allowed), its prizes (by place, the champion's bonus, the points, a prize car and its color), its opponents and
+its races. A race's page has its course, a time limit or laps, the drivers' skill, its own opponents or the event's, how many race you,
 the start, tire wear (on discs with a race that has it), the grid and your place on it. Every change is saved as it is
 made; **Put back** on a page undoes what was changed there. Gran Turismo mode lists the events once the creator is left.
 **Export .zip** saves an event as a mod of its own that another player installs from the Mods page.
@@ -342,7 +373,9 @@ and what is different; the file format is GT3 Revisited's (its MODDING.md, "Addi
 [car]
 label = my_coupe_26          ; a-z, 0-9 and _, at most 40; not a car of the disc
 name = My Coupe `26          ; as the menus and the race show it
-maker = Mazda                ; a maker of the game: its dealer sells the car (else the donor's maker)
+maker = Mazda                ; a maker of the game: its dealer sells the car (else the donor's maker); or a brand:
+                             ;   a tuner (Spoon, HPA, Nismo, Mugen...) sells it among its complete cars, Pescarolo or
+                             ;   Alpine among theirs; its maker's tune shop takes it only for Nismo, Mugen and TRD
 year = 2026
 price = 31500                ; credits (the donor's when left out)
 category = tuning            ; normal | racing | tuning | concept
@@ -408,6 +441,22 @@ that do not include authored LODs, players can opt into automatic LOD 1 and LOD 
 Display → Generate LODs for mod cars** (`[video] generate_mod_lods = on`, off by default; used when **Car detail in
 races** is `Original` or `High`), keeping LOD 0 untouched close up and in menus/photo mode.
 
+**Rising spoilers and air brakes.** A body can use the same four moving-part values as a disc car.
+The usual `.glb` roots show the car at rest. For each value used, add a root in the same scene with
+`"extras":{"gt3r":{"layer":"speed_part_0"}}` (slots `0` to `3`). Its children show the whole body with
+just that part fully out. Reuse the same meshes in the same order and change the moving nodes' transforms.
+The game blends the changed triangles, including their reflections, and uses the rest pose's materials.
+Authored LODs move too when each pose has the same ones: if the mesh topology differs, the car stays at rest and the log
+says why. With **Generate LODs for mod cars** on, a body without authored LODs moves its parts close up, and the
+generated far levels show them at rest.
+
+The donor supplies the controller unless overridden. For example, `[raw.RACINGMODIFY]` with `0x18 = 1`,
+`0x19 = 60`, `0x1A = 80`, `0x1B = 10` on separate lines raises slot 0 at 80 km/h and retracts it below
+60 km/h, taking one second each way. This moves the model; it does not set downforce.
+Type 6 uses slot 0 as an air brake (partly raised at speed, fully out under braking). Type 4 uses
+slots 0 and 1 for the two directions of lateral acceleration, and 2 and 3 for the same movements
+combined with braking. Give each slot its own moving vertices: the offsets from rest are added.
+
 `[material.<name>]` is the same section as GT3 Revisited's (its MODDING.md "Material settings"): the lighting
 (`ambient`, `diffuse`, `specular`, `emission`, `shininess`) and the reflection pass (`reflection`, its weight from 0 to
 1, 0 for none) of the body's materials whose names contain `<name>`, as the game's own car models set them per material.
@@ -433,7 +482,8 @@ brake lamp lit only while braking, or fading with the brake), `flash n phase` (p
 `spoiler 0|1` (out with a wing fitted). A lamp giving `faces`, `color` and `power` takes nothing from the body car.
 `gt4tool car-lamps <disc> <car label>` prints a disc car's lamps so, every field set, for a body standing where that car
 does: the same lamps read back. A mod car is at the end of its maker's dealer and of its maker's page in Arcade (always available
-there). The Mods page lists each mod's cars, and why one is not in the game; `gt4tool modcar <disc> <mods folder>
+there). The Mods page lists each mod's cars, and why one is not in the game (and, from launch, a car whose brand no dealer
+sells: it is sold at its maker's); `gt4tool modcar <disc> <mods folder>
 [disc:<label> ...]` does the same and prints the weight, power, gears and tires the race builds of each, next to its donor's. A save keeps the car by a code its label
 gives: with its mod removed (or switched off) the garage leaves the car out and the save keeps it as it was, the car driven
 too (no car is driven meanwhile); with the mod back the car is there again. A mod installed while the game runs (the Mods
@@ -620,6 +670,17 @@ Select holds the picture, Start leaves. *Settings > Views & replays* has the dep
 in-car camera's shake; its *Views* "All" adds a view without the mirror, the front bumper, a farther chase view and the course's
 cameras to the race's views. With the Modern or custom race controls the right stick looks around in the in-car and chase views (Controls' *Look left / right* and *Look ahead / behind*, the stick's whole axes, and *Look left* and *Look right* for buttons and keys, after *Look back*: each can be bound to something else or cleared, as any race control).
 
+With the replay held still (Select), a thin line just above "Press SELECT to resume" shows the time against the replay's
+length: L2 and R2 step a frame back or on (held, they keep stepping), L1 jumps 10 seconds back and R1 5 seconds on, Circle
+changes the speed (1x, 2x, 4x, 1/4x, 1/2x), Select plays again. The buttons' prompts show above the line from the first of
+these and fade 3 seconds after the last. A click or a drag on the line moves to that moment; on a touch screen a tap on it
+opens buttons for each of these (-10 s, -1 f, Play, +1 f, +5 s and the speed), which close 4 seconds after the last tap. A
+move lands at once or within a few frames; the picture stays as it was until it does, and only a move that takes longer
+(far on into a long replay, or on a slow device) shows how far it has come on the line. The race at the moment reached is
+the one the replay plays to, lap counts and times with it. At
+a speed other than 1x a small tag at the bottom says the speed and the cars are not heard; L3 does nothing meanwhile, and
+its four times as fast, if on, is set aside until the speed is 1x again.
+
 ## Your own cameras
 
 *Settings > Views & replays > Your cameras* lists race views of your own. While one is enabled, the change-view control comes
@@ -674,6 +735,18 @@ field is a real lens's at that focal length and f-number. Cross saves the
 picture alone as `screenshots/GT4R photo <date> <time>.png` in the data folder. Start hides the controls' legend; Circle goes
 back. On a touch screen: a stick, UP and DOWN, ROLL, MENU, SAVE and BACK, the crosshair to focus, a finger on the picture to
 aim and two to zoom. It is not available in a VR headset.
+
+In the Replay Theater and the photo drive, R3 (or the button at the top) switches between the game's own photo pause and
+this photo mode, and the one last used is the one Select opens next time (Settings' "GT4 photo pause"). Opened in place of
+the photo pause, the replay goes on when it closes; opened over a replay held still, it stays held.
+
+Over a replay, this photo mode's "Video export" button (Triangle with Right on a pad) opens the video export's setup over
+the held replay: the replay camera (Normal or Dive), output (MP4, or PNG frames with a WAV where there is no MP4 encoder),
+frame rate, size, aspect, shutter angle, samples a frame, reflections a frame, sound and music, and with the music on the
+song the video starts with (L1 / R1 or a tap on the song box's halves; heard at half its level while the setup is open).
+Record plays the replay again from its start and writes `videos/gt4r-video-<date>-<time>.mp4` in the data folder; the
+screen shows each frame as it builds above a progress panel, and Circle, Start or a tap on the panel stops it, keeping the
+frames written. Back returns to the photo mode. The export is the shared engine's (GT3 Revisited's works the same way).
 
 ## Known problems
 

@@ -1,6 +1,6 @@
 // The lobby's part for mod cars (docs/specs/net.md "Mod cars"): our mod car travels with its package's hash, size and donor,
 // and the package is offered to the session; another player's mod car this disc lacks (its donor a car of this disc) is
-// fetched from its owner, checked (net/mod_car_package.h) and installed as a mod of its own, mods/dl-<hash>/; the database is
+// fetched from the mod server, or from its owner when the server has not got it, checked (net/mod_car_package.h) and installed as a mod of its own, mods/dl-<hash>/; the database is
 // read again with it and the car checked as any other.
 
 #include "gt4r/app/online.h"
@@ -16,6 +16,7 @@ namespace gt4r {
 
 void online_mod_cars(App& app, net::Lobby& l) {
     App* a = &app;
+    l.server = net::mod_server();
     // (set once: they read the database each time, which a package installed replaces)
     if (!l.describe_car)
         l.describe_car = [a, &l](net::CarChoice& c) {

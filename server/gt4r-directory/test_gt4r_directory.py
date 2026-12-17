@@ -36,7 +36,8 @@ class Website(http.server.BaseHTTPRequestHandler):
 
 def lap(ms=61234):
     text = d._string
-    return text("ab" * 16) + text("Racer") + text("gt4:1") + text("tsukuba") + text("car") + struct.pack("<I", ms) + text("0.9.9")
+    return (text("ab" * 16) + text("Racer") + text("gt4:1") + text("tsukuba") + text("car") + struct.pack("<I", ms) + text("0.9.9") +
+            text("1.2.3") + bytes((2,)) + struct.pack("<II", ms + 900, ms) + text("cd" * 32) + bytes((3,)))
 
 
 class BestLaps(unittest.TestCase):
@@ -71,6 +72,9 @@ class BestLaps(unittest.TestCase):
         self.assertEqual(self.result(self.ask(lap())), (d.TIME_SAVED, 3, ""))
         key, entry = Website.got[0]
         self.assertEqual((key, entry["course"], entry["time_ms"], entry["name"]), ("k", "tsukuba", 61234, "Racer"))
+        self.assertEqual((entry["ticket"], entry["laps"], entry["signature"], entry["tune"]), ("1.2.3", [62134, 61234], "cd" * 32, 3))
+        Website.answer = (200, {"saved": False, "held": True, "rank": 0})
+        self.assertEqual(self.result(self.ask(lap())), (d.TIME_HELD, 0, ""))
         Website.answer = (200, {"saved": False, "rank": 2})
         self.assertEqual(self.result(self.ask(lap())), (d.TIME_SLOWER, 2, ""))
         Website.answer = (422, {"error": "no such track"})
@@ -88,6 +92,21 @@ class BestLaps(unittest.TestCase):
     def test_limits_one_address(self):
         kinds = [self.result(self.ask(lap()))[0] for _ in range(d.TIMES_PER_MINUTE + 1)]
         self.assertEqual(kinds, [d.TIME_SAVED] * d.TIMES_PER_MINUTE + [d.TIME_UNAVAILABLE])
+
+    def test_tickets(self):
+        cookie = self.directory._cookie(ADDR, int(d.time.time() // 30))
+        body = d._string("ab" * 16) + d._string("tsukuba") + d._string("car")
+        self.directory.handle(self.sock, d.Directory._packet(d.TICKET_REQUEST, cookie, body).ljust(1200, b"\0"), ADDR)
+        packet = self.sock.sent[-1]
+        self.assertEqual((packet[5], packet[14]), (d.TICKET, d.TIME_SAVED))
+        ms, nonce, mac = packet[16:16 + packet[15]].decode().split(".")
+        message = "\n".join(("specii-ticket", ms, nonce, "ab" * 16, "tsukuba", "car")).encode()
+        self.assertEqual(mac, d.hmac.new(b"k", message, d.hashlib.sha256).digest()[:16].hex())
+        self.assertLess(abs(int(ms) / 1000 - d.time.time()), 5)
+        self.assertNotEqual(d.make_ticket("a", "b", "c", 1).split(".")[1], d.make_ticket("a", "b", "c", 1).split(".")[1])
+        d.SCORES_KEY = ""
+        self.directory.handle(self.sock, d.Directory._packet(d.TICKET_REQUEST, cookie, body).ljust(1200, b"\0"), ADDR)
+        self.assertEqual(self.sock.sent[-1][14], d.TIME_UNAVAILABLE)
 
 
 if __name__ == "__main__":

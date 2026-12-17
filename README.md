@@ -20,7 +20,7 @@ All of it is optional.
 - Saved games are files: several games side by side, saved by themselves, no memory card
   questions; export to and import from PlayStation 2 memory card images; a save editor.
 - Controllers, wheels with force feedback, modern rumble, remappable controls, clutch pedals and H-pattern shifters.
-- Online races in Arcade's Multi-LAN Race, on one network or through session codes; public internet lobbies can be browsed and joined from Online Battle. **Online play needs version 0.9.9 or newer**; older versions still play offline.
+- Online races in Arcade's Multi-LAN Race, on one network or through session codes; public internet lobbies can be browsed and joined from Online Battle. **Online play needs version 1.0.0-rc1 or newer**; older versions still play offline.
 - Mods layered over the disc's files, and texture packs.
 - Replay effects and extra views as options.
 
@@ -71,7 +71,8 @@ needs one extra step:
   app's folder) and is read where it is, never copied; it is remembered.
 
 On a computer, the first start asks for your disc image: press Enter (or Cross) and choose your
-Gran Turismo 4 image (`.iso` or `.chd`, made from your own disc), or drop the file on the window.
+Gran Turismo 4 Spec II image (`.iso` or `.chd`; with the PSP cars patch or without), or drop the file on the window.
+No other disc image is accepted.
 It is remembered, and later launches go straight to the game. Your saved games and settings are
 kept in the app's data folder, not beside the program, so a new version replaces the old one
 without touching them. [docs/PLAYING.md](docs/PLAYING.md) has the controls and what works.

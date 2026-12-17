@@ -3,6 +3,7 @@
 // applied at once, except where a row says when.
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/car_picker.h"
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/formats/db/mod_events.h"
 #include "gt4r/formats/db/mod_makers.h"
@@ -311,7 +312,29 @@ private:
         std::string lowered = "Lowered when the GPU is too slow";
         if (const auto* d = app.dynamic_scale()) lowered += " (now " + settings::percent(d->scale()) + ")";
         rows_.choice("Dynamic resolution", {"Never lowered", lowered}, v.dynamic_resolution, [set](size_t i) { set([&](auto& n) { n.dynamic_resolution = i == 1; }); }).enabled = app.gpu() != nullptr;
+        // The tire smoke on the courses whose data divides its picture: at the view's size (Full), or a quarter of its width and
+        // height (Reduced).
+        const std::string smoke_auto = settings::smaller_smoke(settings::SmokePicture::Automatic, gt3r::platform::is_mobile()) ? "Automatic (Reduced)" : "Automatic (Full)";
+        rows_.choice("Tire smoke quality", {smoke_auto, "Full", "Reduced"}, size_t(v.smoke_picture),
+                     [set](size_t i) { set([&](auto& n) { n.smoke_picture = settings::SmokePicture(i); }); })
+            .enabled = app.gpu() != nullptr;
+        // The cars' reflections weighted per pixel or per triangle (render/car_reflections.h): the Automatic choice names what it
+        // draws here, the tag what Per pixel draws where that is not per pixel now.
+        {
+            const bool mobile = gt3r::platform::is_mobile();
+            const bool stencil = app.gpu() && app.gpu()->stencil(), supported = app.gpu() && app.gpu()->stencil_supported();
+            PageRow& r = rows_.choice("Car reflection method", gt3r::render::car_reflections_choices(mobile, stencil, supported), size_t(v.car_reflections),
+                                      [set](size_t i) { set([&](auto& n) { n.car_reflections = settings::CarReflections(i); }); });
+            r.enabled = app.gpu() != nullptr;
+            if (const std::string note = gt3r::render::car_reflections_note(v.car_reflections, mobile, stencil, supported); !note.empty()) r.tag = note;
+        }
         rows_.choice("Cars and prizes in menus", {"640x448, as the console's", "The 3D resolution"}, v.sharp_menu_models, [set](size_t i) { set([&](auto& n) { n.sharp_menu_models = i == 1; }); }).enabled = app.gpu() != nullptr;
+        // The car pages' floor reflection, stage shadow and Arcade backdrop: at the page's size with anti-aliasing (Enhanced), or
+        // at most 640x480 without it, the console's size and look (Original).
+        const std::string stage_auto = settings::smaller_menu_car_stage(settings::MenuCarStage::Automatic, gt3r::platform::is_mobile()) ? "Automatic (Original)" : "Automatic (Enhanced)";
+        rows_.choice("Menu car reflections", {stage_auto, "Enhanced", "Original"}, size_t(v.menu_car_stage),
+                     [set](size_t i) { set([&](auto& n) { n.menu_car_stage = settings::MenuCarStage(i); }); })
+            .enabled = app.gpu() != nullptr;
 
         rows_.choice("Car detail in races", {"Original", "High", "Full"}, size_t(v.car_detail),
                      [set](size_t i) { set([&](auto& n) { n.car_detail = settings::CarDetail(i); }); });
@@ -320,9 +343,27 @@ private:
         rows_.choice("Draw distance in races", {"Original", "Unlimited"}, size_t(v.draw_distance),
                      [set](size_t i) { set([&](auto& n) { n.draw_distance = settings::DrawDistance(i); }); });
         rows_.choice("Showroom wheels in races", {"Off", "On"}, v.showroom_wheels, [set](size_t i) { set([&](auto& n) { n.showroom_wheels = i == 1; }); });
+        {
+            const bool active_vk = app.gpu() != nullptr && app.gpu()->cinema_supported();
+            const bool chosen_non_vk = v.gpu == settings::Gpu::Gles || v.gpu == settings::Gpu::GlesDriver || v.gpu == settings::Gpu::Off;
+            const bool cinema_ok = active_vk && !chosen_non_vk;
+            const std::string note = !active_vk ? "needs Vulkan or Metal"
+                                   : chosen_non_vk ? "not on OpenGL ES"
+                                   : "";
+            config_row(app, "Lighting & shading", "video", "lighting_shading",
+                       {{"original", "Original"}, {"hdr", "HDR & bloom"}, {"full", "Full"}}, "original");
+            PageRow& ls = rows_.rows.back();
+            ls.enabled = cinema_ok;
+            if (!note.empty()) ls.tag = note;
+            config_row(app, "Tire spray & dust", "video", "tire_spray",
+                       {{"original", "Original"}, {"volumetric", "Volumetric"}}, "original");
+            PageRow& ts = rows_.rows.back();
+            ts.enabled = cinema_ok;
+            if (!note.empty()) ts.tag = note;
+        }
         rows_.choice("Loading pages", {"Quick", "Original"}, !v.quick_loading, [set](size_t i) { set([&](auto& n) { n.quick_loading = i == 0; }); });
 
-        std::vector<std::pair<std::string, std::string>> gpus{{"0", "Automatic"}};
+        std::vector<std::pair<std::string, std::string>> gpus{{"0", automatic_renderer(app)}};
 #if GT3R_GLES
 #ifdef SDL_PLATFORM_WINDOWS
         gpus.emplace_back("1", "OpenGL ES (ANGLE)"), gpus.emplace_back("2", "OpenGL ES (the driver's)");
@@ -338,6 +379,13 @@ private:
         else
 #endif
             rows_.info("Graphics driver", driver_name(app));
+    }
+
+    // "Automatic" with what it took at this start. Another choice was running: not known until the restart.
+    static std::string automatic_renderer(App& app) {
+        if (app.video().gpu != settings::Gpu::Automatic || app.renderer_needs_restart()) return "Automatic";
+        if (!app.gpu()) return "Automatic (2D pages only)";
+        return "Automatic (" + (app.gpu()->gles() ? std::string("OpenGL ES") : driver_name(app)) + ")";
     }
 
     static std::string driver_name(App& app) {
@@ -557,6 +605,7 @@ private:
         rows_.pick(label, options, now, [a, section, key](const std::string& v) {
             a->config().set(section, key, v);
             a->save_config();
+            a->prepare_rendering_passes();
             a->log_display(); // (the replays' passes are among its settings)
         });
     }
@@ -572,11 +621,22 @@ private:
         config_row(app, "In-car camera", "cameras", "in_car_shake", {{"off", "Steady"}, {"on", "Shakes as the game's"}}, "on");
         your_cameras(app, cams);
         rows_.heading("Replays");
+        // (screen_race.cpp: on, the Replay Theater's and the photo drive's Select opens Gran Turismo 4's own photo pause, as the
+        // original; off, it holds the replay still as every other replay's does, with our photo mode and the video export.)
+        config_row(app, "GT4 photo pause", "replays", "gt4_photo_pause", {{"on", "As the original game"}, {"off", "Our photo mode and video export"}}, "on");
         const std::vector<std::pair<std::string, std::string>> drawn{{"off", "Not drawn"}, {"on", "As the game draws it"}};
+        const bool full_lighting = gt3r::to_lower(app.config().get("video", "lighting_shading").value_or("original")) == "full" &&
+                                   app.gpu() && app.gpu()->cinema_supported() &&
+                                   app.video().gpu == settings::Gpu::Automatic;
         config_row(app, "Heat haze", "video", "heat_haze", drawn, "off");
         config_row(app, "Vignette", "video", "replay_vignette", drawn, "on");
-        config_row(app, "Motion trail", "video", "replay_trail", drawn, "on");
+        config_row(app, "Motion blur", "video", "replay_trail",
+                   {{"off", "Not drawn"}, {"trail", "Original trail"}, {"on", "Shutter blur"}}, "on");
+        if (!full_lighting && gt3r::to_lower(app.config().get("video", "replay_trail").value_or("on")) == "on")
+            rows_.rows.back().tag = "original trail until Full lighting";
         config_row(app, "Depth of field", "video", "depth_of_field", {{"off", "Not drawn"}, {"standard", "Standard"}, {"high", "High"}}, "high");
+        if (full_lighting && gt3r::to_lower(app.config().get("video", "depth_of_field").value_or("high")) != "off")
+            rows_.rows.back().tag = "optical bokeh";
         if (!app.gpu())
             for (PageRow& r : rows_.rows) r.enabled = false;
     }
@@ -735,10 +795,10 @@ private:
             discs_.clear();
             for (const std::string& p : app.recent_discs()) discs_.push_back({p, p.find("://") != std::string::npos || gt3r::host_path_exists(p), app.disc_record(p)});
         }
-        const std::string current = app.disc() ? app.config().get("game", "disc").value_or("") : "";
+        const std::string current = app.disc() ? app.remembered_disc() : std::string();
         if (app.disc()) {
             const DiscInfo& d = app.disc()->info();
-            rows_.info("Disc", d.description + (d.serial.empty() ? std::string() : ", " + d.key + " v" + d.version));
+            rows_.info("Disc", d.description + (d.serial.empty() ? std::string() : ", " + d.key + (d.specii ? std::string() : " v" + d.version)));
             rows_.info("Its files", d.verified ? "a tested release's own" : d.modified ? "a modified copy of a tested release" : "not a tested release");
             if (d.problem.empty()) rows_.info("The image", "complete");
             else {
@@ -778,7 +838,10 @@ private:
         }
         if (app.disc() && app.disc()->info().specii) {
             rows_.heading("Online scoreboard");
-            rows_.choice("Upload best laps", {"Off", "Ask after each race"}, Scoreboard::enabled(app), [a](size_t i) { Scoreboard::set_enabled(*a, i == 1); });
+            if (net::can_sign_laps())
+                rows_.choice("Upload best laps", {"Off", "Ask after each race"}, Scoreboard::enabled(app), [a](size_t i) { Scoreboard::set_enabled(*a, i == 1); });
+            else
+                rows_.info("Upload best laps", "only in the official builds"); // (cmake/scores_key.cmake)
             rows_.info("Your name there", Scoreboard::named(app) ? Scoreboard::player_name(app) + "  (set in Online battle)" : std::string("none yet: set it in Online battle"));
             rows_.action("See the times", "gtmods.site", "open the page", [] { SDL_OpenURL("https://gtmods.site/gt4-re-specii/leaderboards"); });
         }
@@ -1030,15 +1093,22 @@ private:
             return;
         }
         const db::ModEvents& events = sdb->mod_events();
+        // A dealer's maker as the disc names it ("Ford"), for a one-make event's line.
+        std::map<std::string, std::string> makers;
+        try {
+            for (const auto& car : CarCatalog::of(app)->cars())
+                if (!car.maker_key.empty() && !car.maker.empty()) makers.emplace(car.maker_key, car.maker);
+        } catch (const std::exception&) {
+        }
         for (const db::ModEventStatus& e : events.statuses()) {
             if (e.mod != m.id) continue;
             const db::ModEventSeries* s = e.loaded() ? events.series_of(e.series + "_0000") : nullptr;
             std::string name = s ? s->title : e.file.substr(e.file.find_last_of("/\\") + 1);
             std::string where = e.error;
             if (s) {
-                const db::ModEventHall h = db::mod_event_hall(s->league);
-                where = std::string("in the ") + (h == db::ModEventHall::Extreme ? "Extreme" : h == db::ModEventHall::Professional ? "Professional" : "Beginner") +
-                        " Hall, " + count_text(s->races.size(), "race", "races");
+                const auto maker = makers.find(db::mod_event_dealer(s->league));
+                where = db::mod_event_destination(s->league, maker != makers.end() ? maker->second : std::string()) + ", " +
+                        count_text(s->races.size(), "race", "races");
             }
             rows_.info(name, e.loaded() && !e.warnings.empty() ? where + "; " + e.warnings.front() : where);
             if (e.loaded())

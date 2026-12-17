@@ -339,6 +339,19 @@ TEST(menu_laps_without_request) {
     CHECK(menu::laps_without_request(g, "solo_event", false, 0) == 0);
 }
 
+// Spec II's overrideLaps: an event's and a championship's races run those laps; -1, a race of a time limit and every other
+// kind of race keep their own.
+TEST(menu_laps_to_run) {
+    menu::GameState g;
+    CHECK(g.override_laps == -1 && menu::laps_to_run(g, "solo_event", 2) == 2);
+    g.override_laps = 7;
+    CHECK(menu::laps_to_run(g, "solo_event", 2) == 7 && menu::laps_to_run(g, "championship", 5) == 7);
+    CHECK(menu::laps_to_run(g, "solo_event", 0) == 0);
+    CHECK(menu::laps_to_run(g, "single_race", 2) == 2 && menu::laps_to_run(g, "mission", 1) == 1);
+    g.override_laps = 1000;
+    CHECK(menu::laps_to_run(g, "solo_event", 2) == 255);
+}
+
 TEST(menu_game_state) {
     menu::GameState g;
     g.option_defaults("us");
@@ -385,6 +398,17 @@ TEST(menu_game_state) {
     CHECK(vm.attribute(game, "money").as_string() == "10,000" && call(vm, game, "isEnoughMoney", {Value::integer(10001)}).i == 0);
     call(vm, game, "incMoney", {Value::integer(-4000)});
     CHECK(rt.game().money == 6000);
+    // Spec II's overrideLaps: -1, the race's own laps, until a script sets it (its prize page compares it with -1: a stand-in
+    // there made the prize shown "--").
+    CHECK(call(vm, game, "overrideLaps").i == -1);
+    call(vm, game, "overrideLaps", {Value::integer(12)});
+    CHECK(call(vm, game, "overrideLaps").i == 12 && rt.game().override_laps == 12);
+    call(vm, game, "overrideLaps", {Value::integer(-1)});
+    CHECK(call(vm, game, "overrideLaps").i == -1);
+    call(vm, game, "toggleMultiCategoryAI", {Value::integer(1)});
+    CHECK(rt.game().multi_category_ai);
+    call(vm, game, "toggleMultiCategoryAI", {Value::integer(0)});
+    CHECK(!rt.game().multi_category_ai);
     const Value garage = vm.attribute(game, "garage");
     CHECK(call(vm, garage, "hasRidingCar").i == 0 && vm.attribute(garage, "count").i == 0);
     CHECK(call(vm, garage, "addNewCar", {Value::string("ka_01"), Value::integer(2)}).i == 0);

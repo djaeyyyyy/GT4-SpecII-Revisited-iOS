@@ -442,6 +442,12 @@ must update ("The host has version 0.2.0 (you have 0.1.0): update to join."; tes
 relay server that asks for a newer version is answered on the page by a text of ours with no other name and no download;
 the relay's own update notices are not used.
 
+Every Spec II disc (v1.10, and v1.10 with the PSP cars patch) has the one id `gt4-specii`: their 742 cars that are alike
+build alike (compared by digest). The patch adds 33 cars and changes two (`hsr2_concept_89`, `slr_mclaren_03`); these 35
+(`net/psp_cars.*`) race only while every player of the lobby has the patch. A player's record says which disc it is
+(`u8 'S'`, u8 1 plain or 2 patched, right after the car); with both in the lobby, the car pages leave the 35 out, a car already
+chosen is named with the reason, and the race does not start. The same holds for the host's CPU cars.
+
 ### The car
 
 `net/car_choice.*`. An arcade car travels as its label, paint and the kind of tires chosen; a garage car with its equipment
@@ -458,8 +464,12 @@ as sent (on every machine alike).
 `net/mod_car_package.*`, `app/online_mod_cars.cpp`. A mod car (docs/formats/database.md "Mod cars") travels as any car,
 with its package's SHA-256, size and donor after the rest of the record (`u8 'P'`, the hash, u32 the size, the donor; a
 record without them ends before). The package is the car's file, the pictures and bodies (`.glb`) it names, in the shared engine's
-package layout, offered to the session; a machine that lacks the car and has its donor asks the owner for it (the shared
-session's package transfer, through the host: nothing is added to its protocol). The package is checked (one car file of
+package layout, offered to the session; a machine that lacks the car and has its donor asks the mod server for it
+(`net/mod_server.*`: `GET /api/v1/car-packages/<the hash>` on gtmods.site, plain HTTP, one package at a time, on a thread of its
+own; `GT4R_MOD_SERVER` names another server, empty none). The server makes the same bytes out of the archives of its public
+mods, so what it sends is taken only with the hash asked for. A package it has not got (404: a private mod, another version, one
+never uploaded), or that does not come, is asked of the car's owner (the shared session's package transfer, through the host:
+nothing is added to its protocol). The package is checked (one car file of
 the label named, its donor a car of this disc, values a car can have, its other files exactly the PNG pictures, at
 most 2048 a side, and bodies it names, each body one the glTF loader reads whole with pictures of at most 2048 a side),
 installed as `mods/dl-<the hash's first 12 digits>/` with the pictures (the bodies' too) encoded again by our encoder,

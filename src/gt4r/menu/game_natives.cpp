@@ -8,6 +8,7 @@
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/menu/game_internal.h"
 #include "gt4r/menu/image_pack.h"
+#include "gt4r/formats/db/race_events.h"
 #include "gt4r/formats/db/race_labels.h"
 #include "gt4r/menu/earlier_saves.h"
 #include "gt4r/menu/game_network.h"
@@ -158,20 +159,8 @@ float ProgramRandom::next01() {
 
 // ---- Database
 
-// The car database's name tables for a menus' language (CAR_NAME_<language>; Europe's disc has british, french, german,
-// italian and spanish; Portuguese has none and takes the British English ones ❓).
-static std::string database_language(const std::string& code) {
-    if (code == "JP") return "japanese";
-    if (code == "GB" || code == "PT") return "british";
-    if (code == "FR") return "french";
-    if (code == "DE") return "german";
-    if (code == "IT") return "italian";
-    if (code == "ES") return "spanish";
-    if (code == "KR") return "korean";
-    if (code == "CN") return "chinese";
-    if (code == "TW") return "big5";
-    return "american";
-}
+// The car database's name tables for a menus' language (db::names_language).
+static std::string database_language(const std::string& code) { return db::names_language(code); }
 
 db::SpecDb* Database::get(const RuntimeConfig& config) {
     const std::string want = database_language(rt ? rt->language() : config.language);
@@ -202,6 +191,7 @@ db::SpecDb* Database::get(const RuntimeConfig& config) {
         db = std::make_unique<db::SpecDb>(rt->reader(), [list](const std::string& dir) { return list(!dir.empty() && dir.back() == '/' ? dir : dir + "/"); }, language);
         language = db->language(); // (the American names where the disc has none in this language)
         db->set_names(names.makers, names.tuners, names.countries); // (a mod car's maker by its name; the mods' makers numbered after them)
+        db->set_dealer_lists(dealer_lists_file(rt->region()));
         use_mod_makers(*this);
         cars = db->cars();
         for (size_t i = 0; i < cars.size(); ++i) by_label[cars[i].label] = i;
@@ -939,15 +929,9 @@ g.method("menuRef", [s](Vm&, const Value&, Args a) {
     // Credits: kept as a number, given to the scripts as the money text ("10,000"; "--" for
     // none, 0x42E6B8; Japan's: 100 times, "1,000,000"). No cap: the scripts keep their own.
     g.property("money", [s, r] { return text(money_text(s->money, money_factor(*r))); }, [s](const Value& v) { s->money = v.kind == Kind::Int ? s64(v.i) : s64(v.as_float()); });
-    g.method("incMoney", [s, r](Vm&, const Value&, Args a) {
+    g.method("incMoney", [s](Vm&, const Value&, Args a) {
         const s64 delta = a.empty() ? 0 : a[0].kind == Kind::Int ? s64(a[0].i) : s64(a[0].as_float());
-        const auto pending = std::find(s->race_session.paid_prizes_pending.begin(), s->race_session.paid_prizes_pending.end(), delta);
-        if (pending != s->race_session.paid_prizes_pending.end()) {
-            s->race_session.paid_prizes_pending.erase(pending);
-        }
-        const s64 before = s->money;
         s->money += delta;
-        r->note("MGame.incMoney(" + std::to_string(delta) + "): " + std::to_string(before) + " -> " + std::to_string(s->money));
         return Value{};
     });
     g.method("setMoneyZero", [s](Vm&, const Value&, Args) {
@@ -1107,6 +1091,17 @@ g.method("menuRef", [s](Vm&, const Value&, Args a) {
     // those values into option when the settings page is accepted. It is the same persistent
     // option block, not a separate script-only object.
     g.property("option3", [this] { return make_option3(); });
+    // Spec II's own (its plugin's): overrideLaps(n) sets the laps the next race runs (-1: its row's), overrideLaps() reads them.
+    g.method("overrideLaps", [s](Vm&, const Value&, Args a) {
+        if (!a.empty()) s->override_laps = script::value_int(a[0]);
+        return number(s->override_laps);
+    });
+    // Spec II's own (its plugin's): toggleMultiCategoryAI(on) has the opponent picker take cars of every category: it makes the
+    // category's routine (0x308560 in its program: GENERIC_CAR +0x11 modulo 100) answer 0 for every car.
+    g.method("toggleMultiCategoryAI", [s](Vm&, const Value&, Args a) {
+        if (!a.empty()) s->multi_category_ai = script::value_int(a[0]) != 0;
+        return Value{};
+    });
     // Spec II's own (its plugin's): the gearbox whine's volume, 0 off, 1 quiet, 2 normal, 3 loud. Kept where its scripts
     // keep it, "tm=" of option.entrance_addr, which the race's sound reads (audio::race_sound_options).
     g.method("setTransmissionVolume", [s](Vm&, const Value&, Args a) {
@@ -1514,6 +1509,11 @@ int laps_without_request(const GameState& g, const std::string& sequence, bool p
     if (!prologue && sequence == "single_race") return std::clamp(g.option_int("race_laps", 2), 1, 99);
     if (row_laps > 0) return row_laps;
     return sequence == "license" || sequence == "license_race" || sequence == "mission" ? 1 : 0;
+}
+
+int laps_to_run(const GameState& g, const std::string& sequence, int own_laps) {
+    if (own_laps <= 0 || g.override_laps <= 0 || (sequence != "solo_event" && sequence != "championship")) return own_laps;
+    return db::event_laps(g.override_laps);
 }
 
 std::string chosen_course(Runtime& rt) {
@@ -2122,6 +2122,7 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
             in.range = a.size() > 3 ? opponents::F(arg_number(a, 3)) : opponents::F::raw(0x3B03126E); // 0.002
             in.count = a.size() > 4 ? arg_int(a, 4) : 5;
             in.dirt = a.size() > 5 && arg_int(a, 5) != 0;
+            in.every_category = np->rt.game().multi_category_ai;
             in.category = [d](const std::string& label, int& c) {
                 const ByteSpan r = d->car_row(label);
                 if (r.size() <= 0x11) return false;

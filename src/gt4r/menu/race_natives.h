@@ -69,6 +69,9 @@ std::string chosen_course(Runtime& rt);
 // Arcade single race the Options' Race laps (race_laps, a new game's 2) whatever its row's (sample_entry_6: 2); any other race
 // its event's row's (`row_laps`, RACE +0x43), a license test or mission one run when that is 0. 0: no number of laps.
 int laps_without_request(const GameState& g, const std::string& sequence, bool prologue, int row_laps);
+// The laps a race whose own are `own_laps` runs: Spec II's overrideLaps in an event or a championship, else its own. A race
+// of a time limit (0) stays one. The race's menus keep its own (MQuickWork.Laps): their scripts multiply those.
+int laps_to_run(const GameState& g, const std::string& sequence, int own_laps);
 // The license sequence's request for the test after `request`'s (NEXT_RACE, 0x10FCD0): its race, the sequence "license",
 // completed with the test's own course and car whatever the game's driven car. False (the request as it was) when the test
 // has no next.
@@ -76,6 +79,8 @@ bool next_license_request(Runtime& rt, RaceRequest& request);
 // The championship under way is the one kept (left with Exit, 0x119BD8, and not closed since): its kept flag (game+0x38C20,
 // read by the sequence's start 0x1197B8) and its label the kept one.
 bool championship_kept(const GameState& game);
+// Whether a race's label is a championship's: "<series>_NN00", NN its number of races.
+bool is_championship(const std::string& label);
 // A new championship's field as its sequence draws it at its start (0x3EF0E8 clears the series' six entrants, the race its
 // code names enters them): each entrant's car and paint, 0 the player's, no points. Kept in the series from then on, so a
 // championship left before its first race is saved with the field it would have raced (0x119BD8 writes the six entrants

@@ -36,7 +36,7 @@ struct Server {
     bool receive() { return socket.wait_readable(2000) && socket.recv_from(from, packet, sizeof packet) == 1200; }
 };
 
-net::BestLap lap() { return {std::string(32, 'a'), "Racer", "gt4:1", "tsukuba", "some_car_00", 61234, "0.9.9"}; }
+net::BestLap lap() { return {std::string(32, 'a'), "Racer", "gt4:1", "tsukuba", "some_car_00", 61234, "0.9.9", {62000, 61234}, "1.2.3"}; }
 
 } // namespace
 
@@ -55,7 +55,9 @@ TEST(time_upload_answers_the_cookie_and_reads_the_result) {
     rv::Reader r(ByteSpan(server.packet + 6, 1194));
     CHECK(rv::get_u64(r) == 0x1122334455667788ull);
     CHECK(r.str() == std::string(32, 'a') && r.str() == "Racer" && r.str() == "gt4:1" && r.str() == "tsukuba" && r.str() == "some_car_00");
-    CHECK(r.u32_() == 61234u && r.str() == "0.9.9");
+    CHECK(r.u32_() == 61234u && r.str() == "0.9.9" && r.str() == "1.2.3");
+    CHECK(r.u8_() == 2 && r.u32_() == 62000u && r.u32_() == 61234u);
+    CHECK(r.str() == net::lap_signature(lap()) && r.u8_() == 0 && r.ok()); // ("" in a build without the key)
     server.socket.send_to(server.from, answer(9, 0x1122334455667788ull, [](rv::Writer& w) { w.u8_(1), w.u16_(4), w.str(""); }));
     for (int i = 0; i < 2000000 && up.state() == net::TimeUpload::State::Sending; ++i) up.poll();
     CHECK(up.state() == net::TimeUpload::State::Saved);
@@ -92,4 +94,44 @@ TEST(scoreboard_takes_whole_laps_the_player_drove) {
     CHECK(!scoreboard_run("single_race", r));
     r.watched = false, r.best_lap_ms = 0;
     CHECK(!scoreboard_run("single_race", r));
+}
+
+TEST(time_upload_signs_as_the_website_checks) {
+    // (server: SpecIILapSignature, the same message and HMAC-SHA256)
+    const std::string key = "test-key";
+    CHECK(net::lap_signature(ByteSpan(reinterpret_cast<const u8*>(key.data()), key.size()), lap()) ==
+          "f998dd452512e621bc78712ff7ea26b8bb2fe9e6cb0c0a3354bc3ff547996d86");
+}
+
+TEST(race_ticket_answers_the_cookie_and_reads_the_ticket) {
+    Clock clock;
+    Server server;
+    CHECK(server.socket.open_local(0));
+    net::RaceTicket ticket;
+    ticket.set_server("127.0.0.1:" + std::to_string(server.socket.local_port()));
+    ticket.start(std::string(32, 'a'), "tsukuba", "some_car_00");
+    CHECK(server.receive());
+    CHECK(server.packet[5] == 10);
+    server.socket.send_to(server.from, answer(6, 7, [](rv::Writer& w) { w.u8_(10); }));
+    for (int i = 0; i < 200 && !server.socket.wait_readable(10); ++i) ticket.poll();
+    CHECK(server.receive());
+    rv::Reader r(ByteSpan(server.packet + 6, 1194));
+    CHECK(rv::get_u64(r) == 7 && r.str() == std::string(32, 'a') && r.str() == "tsukuba" && r.str() == "some_car_00");
+    server.socket.send_to(server.from, answer(11, 7, [](rv::Writer& w) { w.u8_(1), w.str("123.abc.def"); }));
+    for (int i = 0; i < 2000000 && ticket.state() == net::RaceTicket::State::Asking; ++i) ticket.poll();
+    CHECK(ticket.state() == net::RaceTicket::State::Ready && ticket.ticket() == "123.abc.def");
+    CHECK(ticket.is_for("tsukuba", "some_car_00") && !ticket.is_for("suzuka", "some_car_00"));
+}
+
+TEST(time_upload_reads_a_held_time) {
+    Clock clock;
+    Server server;
+    CHECK(server.socket.open_local(0));
+    net::TimeUpload up;
+    up.set_server("127.0.0.1:" + std::to_string(server.socket.local_port()));
+    up.start(lap());
+    CHECK(server.receive());
+    server.socket.send_to(server.from, answer(9, 0, [](rv::Writer& w) { w.u8_(5), w.u16_(0), w.str(""); }));
+    for (int i = 0; i < 2000000 && up.state() == net::TimeUpload::State::Sending; ++i) up.poll();
+    CHECK(up.state() == net::TimeUpload::State::Held);
 }

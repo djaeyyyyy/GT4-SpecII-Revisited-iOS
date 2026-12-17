@@ -11,6 +11,8 @@
 //   the menus' natives (menu/game_network.*) notify and peek; lobby.take_race() gives the race once the host loads it.
 
 #include "gt4r/net/car_choice.h"
+#include "gt4r/net/mod_server.h"
+#include "gt4r/net/psp_cars.h"
 
 #include "net/session.h"
 
@@ -18,6 +20,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -44,6 +47,7 @@ std::string limits_problem(const CarBuilder& builder, const CarChoice& c, const 
 
 // A machine's record. Names as the program's natives have them.
 struct Member {
+    SpecIIDisc disc = SpecIIDisc::None;
     std::string account, style = "play", target, course, car; // NotifyAccountName, Style, Target, Course, Car
     u8 paint = 0;
     int sequence = 0;     // NotifySequence: 1 the host waits, 2 connected, 3 the course page, 4 a course proposed, 5 the course
@@ -128,11 +132,19 @@ public:
     // The car's tire kinds on a paved course, front and rear (-1: none), and the kinds it can be put on (CarBuilder's).
     std::function<std::array<int, 2>(const CarChoice&)> tires_of;
     std::function<std::vector<int>(const CarChoice&)> tire_choices;
+    // Our Spec II disc, by whoever has it (before begin: our record carries it).
+    SpecIIDisc our_disc = SpecIIDisc::None;
+    // The players' discs differ in the PSP patch, and why a car may not race for it ("" : it may).
+    bool discs_mixed() const;
+    std::string patch_problem(const std::string& label) const;
+    std::string cpu_problem() const; // the same of the host's CPU cars: the first that may not, named
     std::string car_problem(int index); // ("" : none, or it has no car yet)
     // Mod cars (formats/db/mod_cars.h, net/mod_car_package.h), set by whoever has the disc: `describe_car` fills our car's
     // package and donor (and offers the package to the session) as our record changes; `wants_package` says whether a car
     // received is one to fetch (this disc lacks it and has its donor); `on_package` takes a package fetched (its hash, the
-    // car, who sent it) and returns "" when it is installed, else why not.
+    // car, who sent it) and returns "" when it is installed, else why not. A package is asked of `server` first (net/
+    // mod_server.h; "": none), of the car's owner when the server has not got it.
+    std::string server;
     std::function<void(CarChoice&)> describe_car;
     std::function<bool(const CarChoice&)> wants_package;
     std::function<std::string(const std::string& hash, Bytes blob, const CarChoice&, const std::string& from)> on_package;
@@ -160,7 +172,10 @@ private:
     std::string error_;
     std::map<Bytes, std::string> problems_; // car_problem's, by the record (kept: the check builds the car)
     std::map<std::string, std::string> packages_; // the packages asked for, by hash: "" on the way or installed, else why not
+    std::map<std::string, std::unique_ptr<ServerPackage>> from_server_; // the ones the server is asked for
     void fetch_packages();
+    void take_from_server();
+    void package_came(const std::string& hash, Bytes blob);
     LobbyLimits problems_for_;
     u64 version_ = 0, version_seen_ = 0;
     u16 next_round_ = 0; // after a race: the round it leads to (the host's word of it may still be on its way)

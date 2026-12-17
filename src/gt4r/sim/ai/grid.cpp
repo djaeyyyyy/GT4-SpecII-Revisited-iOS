@@ -96,4 +96,9 @@ std::vector<GridEntry> grid_for(const db::RaceEvents& events, const menu::RaceRe
     return out;
 }
 
+std::string field_race(const db::RaceEvents& events, const std::string& race, const std::string& series) {
+    const std::optional<db::RaceEvent> e = events.event(race);
+    return e && !events.pool(*e).empty() ? race : series;
+}
+
 } // namespace gt4r::sim::ai

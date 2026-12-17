@@ -53,6 +53,8 @@ Bytes encode_member(const Member& m, bool host) {
         w.u16_(m.limits.max_power), w.u8_(u8((m.limits.garage_cars ? 1 : 0) | (m.limits.any_car ? 2 : 0)));
     }
     if (m.choice) write_choice(w, *m.choice);
+    // The Spec II disc after the car, before the rest: u8 'S', u8 the disc.
+    if (m.disc != SpecIIDisc::None) w.u8_('S'), w.u8_(u8(m.disc));
     // The host's tire rule after the rest (a reader that knows none stops before it): u8 'T', u16 the kinds allowed.
     if (host && m.limits.tires != kAllTires) w.u8_('T'), w.u16_(m.limits.tires);
     // Preserve the existing host record byte-for-byte at the default cap. Older builds read the
@@ -92,6 +94,11 @@ std::optional<Member> decode_member(ByteSpan data) {
     } else if (r.ok() && r.remaining() > 0) {
         next = r.u8_();
     }
+    if (next == 'S') {
+        const u8 disc = r.u8_();
+        m.disc = disc <= u8(SpecIIDisc::PspCars) ? SpecIIDisc(disc) : SpecIIDisc::None;
+        next = r.ok() && r.remaining() ? r.u8_() : 0;
+    }
     if (next == 'T' && (flags & 1)) {
         m.limits.tires = u16(r.u16_() & kAllTires);
         next = r.remaining() ? r.u8_() : 0;
@@ -111,8 +118,8 @@ Lobby& lobby() {
 
 void Lobby::begin(const std::string& account) {
     mine_ = Member{};
-    mine_.account = account;
-    members_.clear(), seen_.clear(), problems_.clear(), packages_.clear();
+    mine_.account = account, mine_.disc = our_disc;
+    members_.clear(), seen_.clear(), problems_.clear(), packages_.clear(), from_server_.clear();
     next_round_ = 0;
     wanted_.reset(), race_.reset();
     error_.clear();
@@ -124,7 +131,7 @@ void Lobby::begin(const std::string& account) {
 
 void Lobby::end() {
     if (session_.active()) session_.close();
-    members_.clear(), seen_.clear();
+    members_.clear(), seen_.clear(), from_server_.clear();
     wanted_.reset(), race_.reset();
     begun_ = closed_ = alone_ = racing_ = loading_ = false;
     mine_ = Member{};
@@ -169,15 +176,54 @@ void Lobby::set_cpu_cars(std::vector<CarChoice> cars) {
     session_.set_settings(settings);
 }
 
-// The mod cars of others this disc lacks: their packages asked of their owners, once each.
+// The mod cars of others this disc lacks: their packages asked of the mod server, else of their owners, once each.
 void Lobby::fetch_packages() {
     if (!wants_package || !on_package) return;
     for (const auto& [id, m] : members_) {
         if (int(id) == session_.my_id() || !m.choice || m.choice->package.empty() || packages_.count(m.choice->package)) continue;
         if (!wants_package(*m.choice)) continue;
         packages_[m.choice->package] = "";
-        session_.request_package(m.choice->package, id);
+        if (server.empty()) session_.request_package(m.choice->package, id);
+        else from_server_[m.choice->package] = std::make_unique<ServerPackage>(server, m.choice->package, m.choice->package_size);
     }
+}
+
+void Lobby::take_from_server() {
+    for (auto it = from_server_.begin(); it != from_server_.end();) {
+        if (it->second->state() == ServerPackage::State::Coming) {
+            ++it;
+            continue;
+        }
+        const std::string hash = it->first;
+        const std::unique_ptr<ServerPackage> p = std::move(it->second);
+        it = from_server_.erase(it);
+        if (p->state() == ServerPackage::State::Done) {
+            LOG_INFO("Online: package %s came from %s", hash.c_str(), server.c_str());
+            package_came(hash, p->take());
+            continue;
+        }
+        LOG_INFO("Online: package %s not from %s (%s): asked of its owner", hash.c_str(), server.c_str(), p->error().c_str());
+        const auto owner = std::find_if(members_.begin(), members_.end(), [&](const auto& m) {
+            return int(m.first) != session_.my_id() && m.second.choice && m.second.choice->package == hash;
+        });
+        if (owner != members_.end()) session_.request_package(hash, owner->first);
+        else packages_.erase(hash); // (nobody drives it any more: asked for anew when someone does)
+    }
+}
+
+void Lobby::package_came(const std::string& hash, Bytes blob) {
+    problems_.clear();
+    ++version_;
+    for (const auto& [id, m] : members_)
+        if (int(id) != session_.my_id() && m.choice && m.choice->package == hash) {
+            const gt3r::net::Player* p = session_.player(id);
+            // (a copy: what is installed may set the lobby's functions, and the record with them, anew)
+            const CarChoice car = *m.choice;
+            const std::string from = m.account.empty() && p ? p->name : m.account;
+            packages_[hash] = on_package ? on_package(hash, std::move(blob), car, from) : "";
+            return;
+        }
+    packages_.erase(hash);
 }
 
 void Lobby::poll() {
@@ -194,6 +240,7 @@ void Lobby::poll() {
     // first race, it takes the host's round once that record is here, or the host would wait for it forever.
     if (!host() && heard(0) && mine_.sync > 0 && mine_.sync < round()) change([r = round()](Member& m) { m.sync = r; });
     fetch_packages();
+    if (!loading_) take_from_server();
     if (!host()) return;
     // The host: no more players than the pages hold, none while the menus of this round are over.
     while (count() > host_member().player_limit) {
@@ -301,17 +348,8 @@ void Lobby::on_event(const gt3r::net::Event& e) {
     }
     case K::PackageDone:
     case K::PackageFailed: {
-        std::string& state = packages_[e.text];
-        if (e.kind == K::PackageFailed) {
-            state = "its files did not come: " + e.course;
-        } else if (std::optional<Bytes> blob = session_.take_package(e.text)) {
-            for (const auto& [id, m] : members_)
-                if (m.choice && m.choice->package == e.text) {
-                    const gt3r::net::Player* p = session_.player(id);
-                    state = on_package ? on_package(e.text, std::move(*blob), *m.choice, m.account.empty() && p ? p->name : m.account) : "";
-                    break;
-                }
-        }
+        if (e.kind == K::PackageFailed) packages_[e.text] = "its files did not come: " + e.course;
+        else if (std::optional<Bytes> blob = session_.take_package(e.text)) package_came(e.text, std::move(*blob));
         problems_.clear();
         ++version_;
         break;
@@ -408,14 +446,39 @@ bool Lobby::synced() const {
 
 bool Lobby::heard(int index) const { return members_.count(id_of(index)) != 0; }
 
+bool Lobby::discs_mixed() const {
+    bool plain = mine_.disc == SpecIIDisc::Plain, patched = mine_.disc == SpecIIDisc::PspCars;
+    for (int i = 0; i < count(); ++i) {
+        const SpecIIDisc d = member(i).disc;
+        plain = plain || d == SpecIIDisc::Plain, patched = patched || d == SpecIIDisc::PspCars;
+    }
+    return plain && patched;
+}
+
+std::string Lobby::patch_problem(const std::string& label) const {
+    if (!psp_patch_car(label) || !discs_mixed()) return {};
+    return "only when every player has the PSP cars patch";
+}
+
+std::string Lobby::cpu_problem() const {
+    for (size_t i = 0; i < cpu_cars_.size(); ++i)
+        if (const std::string why = patch_problem(cpu_cars_[i].label); !why.empty()) return "CPU " + std::to_string(i + 1) + "'s car: " + why;
+    return {};
+}
+
 std::string Lobby::car_problem(int index) {
     const Member& m = member(index);
-    if (!m.choice || !check_car) return {};
+    if (!m.choice) return {};
+    if (std::string why = patch_problem(m.choice->label); !why.empty()) return why;
+    if (!check_car) return {};
     if (!(problems_for_ == host_member().limits)) problems_.clear(), problems_for_ = host_member().limits;
     if (const auto p = packages_.find(m.choice->package); !m.choice->package.empty() && p != packages_.end()) {
         if (!p->second.empty()) return p->second;
-        if (const gt3r::net::Session::Download* d = session_.download(p->first); d && !d->done)
-            return "its files are on their way (" + std::to_string(d->received / 1024) + " of " + std::to_string(std::max<u32>(d->total, 1) / 1024) + " KB)";
+        const auto coming = [](u32 received, u32 total) {
+            return "its files are on their way (" + std::to_string(received / 1024) + " of " + std::to_string(std::max<u32>(total, 1) / 1024) + " KB)";
+        };
+        if (const auto s = from_server_.find(p->first); s != from_server_.end()) return coming(s->second->received(), m.choice->package_size);
+        if (const gt3r::net::Session::Download* d = session_.download(p->first); d && !d->done) return coming(d->received, d->total);
     }
     gt3r::net::Writer w;
     write_choice(w, *m.choice);
@@ -433,7 +496,7 @@ std::string Lobby::waiting_for() {
         if (m.sequence < 8 || !m.choice || m.sync != round()) return name(i);
         if (const std::string why = car_problem(i); !why.empty()) return name(i) + ": " + why;
     }
-    return {};
+    return cpu_problem();
 }
 
 std::optional<OnlineRace> Lobby::take_race() {

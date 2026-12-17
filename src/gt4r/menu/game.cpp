@@ -71,6 +71,10 @@ std::string game_zone_of(const std::string& region) {
     return region == "us" ? "US" : region == "uk" ? "EU" : region == "kr" ? "KR" : region == "cn" ? "CN" : "JP";
 }
 
+std::string dealer_lists_file(const std::string& region) {
+    return "projects/gtmode/" + game_zone_of(region) + "_carlist.adc";
+}
+
 void GameState::option_defaults(const std::string& region) {
     options.clear();
     for (const Default& d : kDefaults) options[d.name] = d.value;
@@ -303,12 +307,7 @@ void GameState::end_race_sequence() {
         put_day(d);
         race_session.course_kind = 0;
     }
-    // A modded result sequence may omit the script's incMoney call. Defer the
-    // fallback until the prize page has had a chance to run so retail scripts
-    // can animate the payout through incMoney first.
-    for (const s64 amount : race_session.paid_prizes_pending) money += amount;
     race_session.sequence.clear();
-    race_session.paid_prizes_pending.clear();
 }
 
 int GameState::course_unit(u64 code, bool make) {
@@ -382,7 +381,7 @@ void GameState::new_game() {
     suspended_racecode.clear(), suspended = 0, suspended_session = 0;
     championship_rest.assign(0x88 - 0x22, 0);
     saved_menu_depth = -1, saved_menu_stack.assign(0x100, 0);
-    saved_image.clear();
+    saved_image.clear(), release_image.clear();
 }
 
 void GameState::put_day(const DayEvent& e) {

@@ -552,7 +552,7 @@ private:
         for (int i = 0; i < l.count(); ++i)
             if (const std::string why = l.car_problem(i); !why.empty())
                 return (i == l.my_index() ? std::string("Your car") : l.name(i) + "'s car") + ": " + why;
-        return {};
+        return l.cpu_problem();
     }
     std::string ready_problem() const override {
         net::Lobby& l = net::lobby();
@@ -560,6 +560,7 @@ private:
         if (!l.host_member().limits.any_car && !choice_.garage &&
             std::find(favorites_.begin(), favorites_.end(), choice_.label) == favorites_.end())
             return "the host allows each player's favorites alone";
+        if (std::string why = l.patch_problem(choice_.label); !why.empty()) return why;
         return l.check_car ? l.check_car(with_digest(), l.host_member().limits) : std::string();
     }
     std::string remote_problem() const override {
@@ -754,6 +755,7 @@ private:
         CarPickerOptions options;
         options.title = "ONLINE BATTLE: CPU CAR " + std::to_string(i + 1);
         options.now = {cpu_choices_[size_t(i)].label, cpu_choices_[size_t(i)].paint};
+        options.allowed = [](const CarCatalog::Car& c) { return net::lobby().patch_problem(c.label).empty(); };
         options.keep_open = [](App&) {
             net::Lobby& l = net::lobby();
             l.poll();
@@ -1000,7 +1002,8 @@ private:
     std::vector<int> usable_garage() const {
         std::vector<int> out;
         if (!net::lobby().host_member().limits.garage_cars) return out;
-        for (size_t k = 0; k < garage_.size(); ++k) out.push_back(int(k));
+        for (size_t k = 0; k < garage_.size(); ++k)
+            if (net::lobby().patch_problem(garage_[k].choice.label).empty()) out.push_back(int(k));
         return out;
     }
     // A garage car (its place in garage_), or the disc car last chosen.
@@ -1022,10 +1025,10 @@ private:
         CarPickerOptions o;
         o.title = "ONLINE BATTLE: YOUR CAR";
         o.now = {choice_.garage ? disc_label_ : choice_.label, choice_.garage ? disc_paint_ : choice_.paint};
-        if (!net::lobby().host_member().limits.any_car) {
-            std::set<std::string> favorites(favorites_.begin(), favorites_.end());
-            o.allowed = [favorites](const CarCatalog::Car& c) { return favorites.count(c.label) > 0; };
-        }
+        // (the favorites alone when the host says so; not the PSP patch's cars while a player lacks it)
+        const bool any = net::lobby().host_member().limits.any_car;
+        std::set<std::string> favorites(favorites_.begin(), favorites_.end());
+        o.allowed = [any, favorites](const CarCatalog::Car& c) { return (any || favorites.count(c.label) > 0) && net::lobby().patch_problem(c.label).empty(); };
         o.keep_open = [](App&) {
             net::Lobby& l = net::lobby();
             l.poll();

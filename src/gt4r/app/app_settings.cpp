@@ -1,5 +1,7 @@
 // App's settings: what the Settings page changes, applied to the window, the 3D device, the sound, the discs and the mods.
 
+#include "gt4r/settings/disc_list.h"
+#include "platform/ios_files.h"
 #include "gt4r/app/app.h"
 #include "gt4r/app/game_area.h"
 #include "gt4r/app/picture_shape.h"
@@ -76,6 +78,10 @@ std::string App::music_folder() const {
 }
 
 bool App::music_folder_chosen() const { return !config_.get("music", "folder").value_or("").empty(); }
+
+void App::prepare_rendering_passes() {
+    if (gpu_ && race::ReplayEffectSettings::load(config_).use_engine_passes()) gpu_->prepare_cinema();
+}
 
 void App::set_music_folder(const std::string& path) {
     // The game's own folder picked in a picker (Android's shows it) is the default.
@@ -185,12 +191,45 @@ void App::apply_frame_limit() {
 #if GT3R_XR
     if (xr_) return; // (a headset paces the frames: a rate under its refresh would make it miss frames)
 #endif
+    if (unpaced_) return; // (a video export's frames: set_unpaced puts the limit back after)
     detail_.reset(float(refresh_rate()));
     const double rate = settings::limited_rate(refresh_rate(), video_.limit_60fps);
     if (rate == frame_limit_) return;
     frame_limit_ = rate;
     if (rate > 0) SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(rate).c_str());
     else SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE);
+}
+
+void App::set_unpaced(bool on) {
+#if GT3R_XR
+    if (xr_) return;
+#endif
+    if (run_.windowless || !renderer_ || on == unpaced_) return;
+    unpaced_ = on;
+    if (on) {
+        SDL_SetRenderVSync(renderer_, 0);
+        SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE);
+        frame_limit_ = 0;
+        // No multisampling: the export's own jittered renders smooth every edge, and each render's targets are a quarter
+        // the size (the sample count is part of every pipeline: they are built again, as the setting's change does).
+        if (gpu_ && gpu_->msaa() > 1) {
+            gt4_pipelines_.stop();
+            gpu_->set_msaa(1);
+            gt4_pipelines_.start(*gpu_);
+        }
+        LOG_INFO("Video export: vsync, the frame limit and multisampling off");
+    } else {
+        SDL_SetRenderVSync(renderer_, video_.vsync ? 1 : 0);
+        frame_limit_ = -1; // (apply_frame_limit sets the rate again)
+        unjudged_frames_ = 2; // (the export's last frame and the one after it: not the car detail's or the resolution's to judge)
+        apply_frame_limit();
+        if (gpu_ && gpu_->msaa() != video_.msaa) {
+            gt4_pipelines_.stop();
+            gpu_->set_msaa(video_.msaa);
+            gt4_pipelines_.start(*gpu_);
+        }
+        LOG_INFO("Video export done: vsync, the frame limit and multisampling put back");
+    }
 }
 
 // The 3D views' size: the setting's, or the dynamic one under it. Pictures (--shot) keep the setting's.
@@ -389,18 +428,29 @@ void App::apply_sound() {
 
 // --- discs ---
 
-std::vector<std::string> App::recent_discs() const {
-    std::vector<std::string> list = gt3r::platform::load_recent_discs(config_);
-    if (list.empty())
-        if (const auto d = config_.get("game", "disc"); d && !d->empty()) list.push_back(*d); // (a config from before the list)
-    return list;
+void App::load_discs() {
+    const std::string path = data_dir_ + settings::kDiscListFile;
+    if (auto own = gt3r::IniDocument::load(path)) discs_ = std::move(*own);
+    else if (settings::take_specii_discs(config_, discs_)) {
+        save_discs();
+        save_config();
+        LOG_INFO("The Spec II discs of config.ini are kept in %s from now on", settings::kDiscListFile);
+    }
+    if (gt3r::platform::restore_disc_access(discs_, data_dir_)) save_discs(); // (iOS)
 }
 
-std::optional<gt3r::platform::DiscRecord> App::disc_record(const std::string& path) const { return gt3r::platform::load_disc_record(config_, path); }
+void App::save_discs() {
+    const std::string path = data_dir_ + settings::kDiscListFile;
+    if (!discs_.save(path)) LOG_WARN("Could not save %s", path.c_str());
+}
+
+std::vector<std::string> App::recent_discs() const { return gt3r::platform::load_recent_discs(discs_); }
+
+std::optional<gt3r::platform::DiscRecord> App::disc_record(const std::string& path) const { return gt3r::platform::load_disc_record(discs_, path); }
 
 void App::forget_disc(const std::string& path) {
-    gt3r::platform::save_recent_discs(config_, gt3r::platform::remove_recent_disc(recent_discs(), path));
-    save_config();
+    gt3r::platform::save_recent_discs(discs_, gt3r::platform::remove_recent_disc(recent_discs(), path));
+    save_discs();
 }
 
 // --- saves ---

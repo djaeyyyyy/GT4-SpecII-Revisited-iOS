@@ -104,6 +104,7 @@ TEST(disc_message_not_a_disc_image) {
         const std::string m = open_message(file.string());
         CHECK(contains(m, "not a disc image"));
         CHECK(contains(m, ".iso or .chd"));
+        CHECK(contains(m, playable_discs()));
         CHECK(plain(m));
     }
     std::filesystem::remove_all(dir);
@@ -118,11 +119,27 @@ TEST(disc_message_other_game) {
     CHECK(plain(m));
 }
 
+// Only Spec II starts the game; every other release is refused, with the images that can be used.
+TEST(disc_refusal_names_the_playable_discs) {
+    DiscInfo info;
+    info.serial = "SCUS_973.28", info.key = "SCUS-97328";
+    for (const Game game : {Game::GT4, Game::Prologue}) {
+        info.game = game;
+        const std::string m = disc_refusal(info);
+        CHECK(contains(m, game_name(game)) && contains(m, "SCUS-97328") && contains(m, playable_discs()));
+        CHECK(contains(m, "Spec II with the PSP cars patch") && contains(m, "USA") && contains(m, "Japan / South Korea"));
+        CHECK(plain(m));
+    }
+    info.specii = true;
+    CHECK(disc_refusal(info).empty());
+    for (const std::unique_ptr<Disc>& d : test::discs()) CHECK(disc_refusal(d->info()).empty() == (d->info().serial == "SCUS_974.36"));
+}
+
 TEST(disc_message_online_beta_not_supported) {
     const std::filesystem::path path = online_beta_iso();
     const std::string m = open_message(path.string());
     CHECK(contains(m, "Gran Turismo 4 Online Public Beta"));
-    CHECK(contains(m, "SCUS-97436"));
-    CHECK(contains(m, "not the Online Beta executable"));
+    CHECK(contains(m, "patched with Spec II"));
+    CHECK(contains(m, playable_discs()));
     std::filesystem::remove(path);
 }

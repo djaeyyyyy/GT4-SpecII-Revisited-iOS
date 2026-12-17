@@ -20,9 +20,10 @@ from urllib.parse import parse_qs, quote, urlparse
 
 MAGIC = b"GT4D"
 VERSION = 1
-PUBLISH, WITHDRAW, BROWSE, ACK, LISTINGS, CHALLENGE, ERROR, SUBMIT_TIME, TIME_RESULT = range(1, 10)
-# A best lap's answer: kept, not faster than the player's own, refused (the text says why), or not taken now.
-TIME_SAVED, TIME_SLOWER, TIME_REFUSED, TIME_UNAVAILABLE = range(1, 5)
+PUBLISH, WITHDRAW, BROWSE, ACK, LISTINGS, CHALLENGE, ERROR, SUBMIT_TIME, TIME_RESULT, TICKET_REQUEST, TICKET = range(1, 12)
+# A best lap's answer: kept, not faster than the player's own, refused (the text says why), not taken now, or held for the
+# website's administrators to look at.
+TIME_SAVED, TIME_SLOWER, TIME_REFUSED, TIME_UNAVAILABLE, TIME_HELD = range(1, 6)
 PORT = int(os.environ.get("GT4R_DIRECTORY_PORT", "47632"))
 HTTP_HOST = os.environ.get("GT4R_API_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("GT4R_API_PORT", "8765"))
@@ -34,6 +35,16 @@ MAX_LOBBIES = 2000
 SCORES_URL = os.environ.get("GT4R_SCORES_URL", "http://127.0.0.1:8090/api/v1/specii/times")
 SCORES_KEY = os.environ.get("GT4R_SCORES_KEY", "")
 TIMES_PER_MINUTE = 20
+TICKETS_PER_MINUTE = 20
+MAX_LAPS = 200
+
+
+def make_ticket(player: str, course: str, car: str, now: float) -> str:
+    """A race ticket, asked for at a race's start: "<issued ms>.<nonce>.<mac>", signed with the scores key for this player,
+    track and car (the website's SpecIITicket checks it). An upload needs one, used once and older than its laps."""
+    ms, nonce = str(int(now * 1000)), secrets.token_hex(16)
+    message = "\n".join(("specii-ticket", ms, nonce, player, course, car)).encode()
+    return f"{ms}.{nonce}.{hmac.new(SCORES_KEY.encode(), message, hashlib.sha256).digest()[:16].hex()}"
 
 
 def _string(value: str) -> bytes:
@@ -75,6 +86,8 @@ def post_time(entry: dict) -> tuple[int, int, str]:
     try:
         with urllib.request.urlopen(request, timeout=3) as response:
             answer = json.load(response)
+        if answer.get("held"):
+            return TIME_HELD, 0, ""
         return (TIME_SAVED if answer["saved"] else TIME_SLOWER), min(int(answer["rank"]), 65535), ""
     except urllib.error.HTTPError as e:
         if e.code in (400, 422):
@@ -94,6 +107,7 @@ class Directory:
         self.secret = secrets.token_bytes(32)
         self.rate: dict[str, tuple[float, int]] = {}
         self.times_rate: dict[str, tuple[float, int]] = {}
+        self.tickets_rate: dict[str, tuple[float, int]] = {}
         self.posting = threading.BoundedSemaphore(4)  # best laps on their way to the website at once
 
     @staticmethod
@@ -128,20 +142,32 @@ class Directory:
             self.rate = {k: v for k, v in self.rate.items() if now - v[0] < 60}
         return count > 30
 
-    def _times_limited(self, addr) -> bool:
+    def _counted(self, table: str, limit: int, addr) -> bool:
+        """Counts one more from the address in a minute's table; true when the minute already had `limit`."""
         key, now = self._host(addr), time.monotonic()
         with self.lock:
-            then, count = self.times_rate.get(key, (now, 0))
+            rows = getattr(self, table)
+            then, count = rows.get(key, (now, 0))
             if now - then >= 60:
                 then, count = now, 0
-            self.times_rate[key] = (then, count + 1)
-            if len(self.times_rate) > 8192:
-                self.times_rate = {k: v for k, v in self.times_rate.items() if now - v[0] < 60}
-        return count >= TIMES_PER_MINUTE
+            rows[key] = (then, count + 1)
+            if len(rows) > 8192:
+                setattr(self, table, {k: v for k, v in rows.items() if now - v[0] < 60})
+        return count >= limit
+
+    def _times_limited(self, addr) -> bool:
+        return self._counted("times_rate", TIMES_PER_MINUTE, addr)
 
     def _submit_time(self, r: Reader, addr) -> tuple[int, int, str]:
-        entry = {"player": r.string(32), "name": r.string(16).strip(), "disc": r.string(80), "course": r.string(40),
-                 "car": r.string(64), "time_ms": r.u32(), "version": r.string(40)}
+        entry = {"player": r.string(32), "name": r.string(16),  # (as signed: the website trims it)
+                 "disc": r.string(80), "course": r.string(40),
+                 "car": r.string(64), "time_ms": r.u32(), "version": r.string(40), "ticket": r.string(100)}
+        count = r.u8()
+        if count > MAX_LAPS:
+            raise ValueError("too many laps")
+        entry["laps"] = [r.u32() for _ in range(count)]
+        entry["signature"] = r.string(64)
+        entry["tune"] = r.u8()
         if not SCORES_KEY:
             return TIME_UNAVAILABLE, 0, "The scoreboard is not available now"
         if self._times_limited(addr):
@@ -158,7 +184,7 @@ class Directory:
             return
         kind = data[5]
         cookie = struct.unpack("<Q", data[6:14])[0]
-        if kind not in (PUBLISH, WITHDRAW, BROWSE, SUBMIT_TIME):
+        if kind not in (PUBLISH, WITHDRAW, BROWSE, SUBMIT_TIME, TICKET_REQUEST):
             return
         if self._limited(addr):
             return
@@ -201,6 +227,12 @@ class Directory:
                         oldest = min(self.rows, key=lambda k: self.rows[k]["updated"])
                         self.rows.pop(oldest, None)
                 self._reply(sock, addr, ACK, cookie)
+            elif kind == TICKET_REQUEST:
+                player, course, car = r.string(32), r.string(40), r.string(64)
+                if not SCORES_KEY or self._counted("tickets_rate", TICKETS_PER_MINUTE, addr):
+                    self._reply(sock, addr, TICKET, cookie, bytes((TIME_UNAVAILABLE,)) + _string(""))
+                else:
+                    self._reply(sock, addr, TICKET, cookie, bytes((TIME_SAVED,)) + _string(make_ticket(player, course, car, time.time())))
             elif kind == SUBMIT_TIME:
                 status, rank, text = self._submit_time(r, addr)
                 self._reply(sock, addr, TIME_RESULT, cookie, struct.pack("<BH", status, rank) + _string(text[:120]))

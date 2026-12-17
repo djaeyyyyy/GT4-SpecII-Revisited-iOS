@@ -42,9 +42,9 @@ public:
     }
 
     void render(App& app, Ui& ui) override {
-        ui.header("GT4 REVISITED", GT4R_VERSION);
+        ui.header("GT4 SPECII REVISITED", GT4R_VERSION);
         float y = 62;
-        ui.text_center(y, "Choose your Gran Turismo 4 disc image (.iso or .chd).", colors::kText);
+        ui.text_center(y, "Choose your Gran Turismo 4 Spec II disc image (.iso or .chd), with or without the PSP cars patch.", colors::kText);
         ui.text_center(y + 14, gt3r::platform::is_mobile() ? kMobileWhere : "You can also drop the file on this window.", colors::kDim);
         ui.text_center(y + 34, "Nothing is copied from the disc: the game's files are read from the image as they are needed.", colors::kDim);
         y += 60;

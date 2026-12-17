@@ -11,6 +11,8 @@
 //     state        the game's state: what is available, where the menus go, the race set up
 //     card=none | card=empty | card=saved    the memory card's state (before the project starts)
 //     credits=N                              the player's credits (before the project starts)
+//     result=RACE,PLACE[,LAPS]   that event's race finished in that place (1: won) and the menus after it run: the prize
+//                  page (LAPS: Spec II's overrideLaps, the laps run instead of the race's)
 //     all          every car and course available (before the project starts)
 //     arg=NAME     the project's argument, main::game.next_menu_arg (before the project starts)
 //     region=CODE  the region whose lists the menus read (us, jp, kr, ...: the disc's own when not given)
@@ -20,6 +22,7 @@
 #include "gt4r/disc/disc.h"
 #include "gt4r/formats/db/specdb.h"
 #include "gt4r/menu/program_tables.h"
+#include "gt4r/menu/race_natives.h"
 #include "gt4r/menu/runtime.h"
 
 #include <algorithm>
@@ -168,6 +171,31 @@ int cmd_menu_run(Disc& disc, const std::vector<std::string>& a) {
         } else if (k == "settle") rt.settle();
         else if (k.compare(0, 4, "wait") == 0) {
             for (int n = std::max(std::atoi(k.c_str() + 4), 1); n > 0; --n) rt.update();
+        } else if (k.rfind("result=", 0) == 0) {
+            const std::string what = k.substr(7);
+            const size_t comma = what.find(','), second = comma == std::string::npos ? comma : what.find(',', comma + 1);
+            menu::GameState& g = rt.game();
+            g.race.sequence = "solo_event", g.race.race = what.substr(0, comma);
+            if (second != std::string::npos) g.override_laps = std::atoi(what.c_str() + second + 1);
+            menu::QuickWork& w = menu::quick_work(g);
+            w.race_label = g.race.race;
+            w.set("Laps", 2), w.set("CourseLength", 2000);
+            menu::RaceResult r;
+            r.kind = menu::RaceResult::Kind::Event, r.race = g.race.race, r.finished = true, r.time_ms = 120'000;
+            r.place = comma == std::string::npos ? 0 : std::max(std::atoi(what.c_str() + comma + 1), 1) - 1;
+            for (int n = 0; n < 6; ++n) {
+                menu::RaceResult::Finisher f;
+                f.entry = n == r.place ? 0 : n < r.place ? n + 1 : n;
+                f.finished = true, f.time_ms = 120'000 + u32(n) * 1'000;
+                r.order.push_back(f);
+            }
+            const long long before = g.money;
+            const long long prize = rt.race_finished(r);
+            w.set("IsSessionFinished", 1);
+            std::printf("   prize %lld, credits %lld\n", prize, before);
+            g.during_quick_menu = true;
+            rt.start_project(menu::quick_project(g.race.sequence));
+            rt.settle();
         } else if (k == "next") {
             if (const std::optional<menu::RaceRequest> race = rt.race_request()) {
                 std::printf("   race asked for: %s  course %s  car %s  paint %d  laps %d  difficulty %s  entries %d  race \"%s\"\n", race->sequence.c_str(),

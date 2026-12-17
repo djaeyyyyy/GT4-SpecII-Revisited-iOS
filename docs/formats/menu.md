@@ -166,7 +166,8 @@ next picture at 0x4A22C0). Here a call is a task that keeps its frames across th
   events (the table at 0x6192A0 is read by 0x251EF0, under `mUpdateContextPS2` slot 64) is not followed to the thread
   that runs it. A page opened behind a transition takes none until the transition comes in: the program's `startPage`
   (0x22BC20) holds the event thread until the page is built, and the keys queued meanwhile are thrown away as it goes up
-  (0x22FBE0 → 0x250B98).
+  (0x22FBE0 → 0x250B98). Queued script events and watchers wait too until the transition starts coming in: the event
+  thread is in `startPage` until then.
 
 ### Events and keys
 
@@ -487,7 +488,10 @@ bottom; `spacing` between two.
   and they are given to `visible_callback(context, [indexes])`; a row's countdown
   (`setItemUpdate(i, n)`) falls by one a picture while in range and at 0 the row goes to
   `update_callback(context, [indexes])`; a focus other than the last one told goes to
-  `focus_callback(context, new, old)`. All three are queued as events (visible, focus, update).
+  `focus_callback(context, new, old)`. All three are queued as events targeting the list
+  (visible and focus at priority 10, 0x2B335C / 0x2B33F4; update at priority 20, 0x2B3474 — lower
+  priority runs first, 0x28EB38, and removing the widget or closing its page drops its queued
+  events, 0x263428 -> 0x250BF8).
   The three are the box's own attributes before the names of its script: the music list's
   `list_box.visible_callback = visible_callback` gives the box the script function of that name.
 - **Drawn** (slot 93, 0x2B3848 / 0x2B3670): each row in range, its widget at the item's place and
@@ -834,9 +838,9 @@ B-spec's goes on.
 race_flow.md.
 
 The prize page of the quick projects counts the prize into the credits (`incMoney`, ten at a
-time). Race-result payouts remain pending until that call runs, so the script can show its
-credit-count animation; any amount left pending is credited when the race sequence ends (or a
-new result starts), covering modded scripts that omit the call. The presents (prize cars,
+time); the result routines pay nothing themselves. Spec II's page asks `MGame.overrideLaps()` first (its plugin's: the laps an
+event runs instead of its row's, -1 none) and, by the race code's `beginWith("eventgen")`, whether the Event Synthesizer made the
+race, and pays such a race by its laps. The presents (prize cars,
 licenses) are given by Gran Turismo mode's present page on
 the way back, from the records' `present_result`. **The car's condition** after a run: the race
 starts from the garage car's block (CarGarage +0x498, 0x20 bytes, into the car's +0x6DC), its step
@@ -896,7 +900,9 @@ a race under 3,000 m and 0.01 under 5,000 m; range 0.005; count `max_entry - 1`.
   (0x4443A8; 0 when it cannot be), by the showroom car's evaluation (below);
 - keeps the list's cars whose category (GENERIC_CAR +0x11 modulo 100, 0x448908; a concept car (3)
   counts as normal (0)) is the player's car's, or racing (1) for a tuned (2) player's car; a label the
-  database lacks keeps the category last read;
+  database lacks keeps the category last read. Spec II's `MGame.toggleMultiCategoryAI(1)` (its plugin's, 0x68BA98 in
+  SCUS_974.36; the Event Synthesizer's "all categories") makes that routine (0x308560 there) answer 0 for every car, so every
+  category races; its project clears it with 0;
 - sorts them, the highest evaluation first (the C library's qsort 0x5A4BF8, the order 0x130660);
 - finds the window [lo, hi): lo the search (0x130618) for target + range, hi for target - range, target
   = the player's evaluation + offset; the search halves [lo, hi) until its middle is lo, taking the upper
@@ -1161,7 +1167,16 @@ race it shows the held page for one frame and reads the race, the tachometer fad
 the scripts set the mode "capture" (MSystem.SetLoadingMode): the last picture is
 kept (here: the pages are drawn into a picture of their own from the call on, since the menus close their pages as they
 end) and the tachometer fades in over it in 1 s; the race is then read, in which the picture stands
-still, and takes the screen at once (❓ the program fades the page out in 0.25 s). ❓ Not done: "snow",
+still, and the page fades out over the race's menus in 0.25 s (`LoadingConfigPS2Capture::vf2` 0x104A60 sets its fader to -0.25;
+the faders' step 0x10AE40 adds the frame's time over the length, up to 1 or, a length below 0, down to 0: 1.0 is the tachometer's
+1 s in). Here the page's picture, the tachometer drawn into it, fades out over the race's first pictures (`App::fade_out_picture`).
+✔ The original's (a recording of Arcade's Time Trial): the black page with the course's and the car's names, the tachometer
+in about 1.5 s after it is whole, then the race's start page coming in under the names over about 0.25 s. The arcade's black page
+is its own: `SettingPopup`'s `Veil` (a black ColorFace, `Course` hb_24 at 140, 178 and `Car` hm_16 at 0, 220); the popup's OK
+(`apply_setting`) fades the music out, sets the mode "capture", writes the course's name (its `CourseName` key through the
+popup's translation) and the car's (`CarRoot.CarFace.car_data.name`, `adjustScale`), shows the veil and fades its three parts
+in by their fade actors (set by `setFadeActor`), waits for them (`context.sync`) and starts the race (`GameRoot.doGame`).
+❓ What holds the tachometer back some 1.5 s (the capture's vf3 0x104AE8 starts its fade once the page's +0xAC is past 0) is not read. ❓ Not done: "snow",
 "fade in", "simple", "off"; the tachometer's red while the disc check 0x548850 fails.
 
 **Text** (`menu/text_layout.*`; the program's 0x491028 a line at a time, 0x4940E8 the marks,
@@ -1401,12 +1416,48 @@ are their page's first widget. The per-picture update (0x21F440) calls the face'
 function named by `setFrameHook(frame, name)` when the movie shows that frame, and once, when a
 movie that does not repeat ends, its `onMovieFinish(context)`; `setUnUpdate()` stops it.
 Here: played by the engine's player (silent unless `audio`), restarted when the scripts change
-the name, stopped when the face is no longer drawn; until its first picture the still of that
-name from `mpeg/<MpegRoot>/course.ipic` (`ipua`, 56 entries on the US disc: `start_game`,
-`maker_game`, `category` and the course movies; 640 x 448, Prologue's 512 x 448). An interlaced
-movie shows its first field until the player has detected the layout from its pictures. A
+the name or `interlace`, stopped when the face is no longer drawn; until its first picture the
+still of that name from `mpeg/<MpegRoot>/course.ipic` (`ipua`, 56 entries on the US disc:
+`start_game`, `maker_game`, `category` and the course movies; 640 x 448, Prologue's 512 x 448). A
 movie counts as ended when no new picture came for a second while the clock ran (the opening's
 sound does not drain at its end in the player).
+
+**Pictures and fields.** The face update (0x1FE018, called each menu update from 0x21DF28) takes
+the player's next decoded picture when at least two are buffered, once per update, without
+reading the stream's frame rate or timestamps; the movie library decodes on the image unit's
+interrupts, not on the refresh. Measured on the original (the US disc, the picture count at the
+movie object 0x618E40 + 0xA4 against the refresh count): one picture every second refresh, the
+High Speed Ring preview (stamped 25 a second) 1 picture per 2.00 refreshes over 22 s, Trial
+Mountain's 302 pictures in 601 refreshes, the category page's 290 in 580. So a menu movie shows
+30000/1001 pictures a second on NTSC and 25 with `main_pal`, whatever its stream says (US
+`highspeedring`, stamped 25, plays 20% faster than its timestamps; the European `gymkhana`,
+stamped 29.97, slower). Here the same (`menu::movie_frame_rate`).
+
+`interlace` 1: each frame holds its two fields as its halves, the first on top (the course films,
+the opening); `interlace` 0: whole frames, either two fields woven line by line
+(the first on the even lines: measured on every woven movie of the four discs below, although
+all but Prologue's leave the stream's `top_field_first` clear); the ending's page sets
+`interlace` 0 for `ending_us`, the opening's 1 or progressive pictures (`start_game`, the `ss_*`
+photo backdrops, Prologue's `ground_top`). Here `interlace` 1 (or a film drawn by `expandAlpha`)
+plays the halves as fields; `interlace` 0 takes each frame's lines apart into its two fields, and
+where a frame's two fields do not comb (a progressive picture, a still scene) keeps the frame
+whole; both show 60 pictures a second where the fields differ (50 with `main_pal`).
+
+Every `.pss` measured (`gt4tool movies <disc>`: seam, twin halves and combing per frame, the
+engine's `LayoutSurvey`):
+
+| Disc | Movies | Field-split | Woven | Progressive | Stream rates |
+|---|---|---|---|---|---|
+| US (`main`) | 66, 640 x 448 | 55 | `category`, `maker_game`, `ending_us` | `start_game`, `start_game_old`, six `ss_*` | 29.97; `highspeedring` 25 |
+| Japan (`main`) | 66, 640 x 448 | 55 | `category`, `maker_game`, `ending` | the same eight | 29.97 |
+| Europe (`main_pal`) | 58, 640 x 512 | 54 | `category`, `maker_game`, `ending` | `start_game` | 25; `gymkhana` 640 x 448, 29.97 |
+| Prologue (`prologue`) | 23 | 20 (14 at 640 x 448, 6 at 512 x 448) | `ending` | `ground_top` (512 x 448), `select_car` (320 x 224) | 29.97 |
+
+A woven movie's combing starts where its footage moves: `category` at frame 21 (18 in Europe),
+`maker_game` at 0, the US and Japanese `ending` at 92, Prologue's `ending` only at frame 4062 of
+10266: its first 135 s are whole pictures. Letterboxed course films (`highspeedring`,
+`grandvalley`) show no seam on their black middle rows; their halves are the two fields of one
+picture all the same.
 
 | Face | Plays |
 |---|---|
@@ -1576,8 +1627,13 @@ at its alpha x 88 / 128 (🔎 `shadowDarkness0` at that moment), then come the s
 
 **The soft focus** (0x1D56B0) of the backdrops' picture: a copy at half the frame's size, a running average over 7 pixels
 across and then down (weights exp(-j^2 / (2 x 2.5^2)), each shifted copy laid over the last at its part of the sum so far in
-128ths), put over the picture at 0.6 (in 128ths). Here the backdrops are drawn into a picture of their own, softened with a
-320 x 224 copy, and the car and its shadow are put over it at the car's alpha (0x1D6378); while a car loads the stage stands.
+128ths), put over the picture at 0.6 (in 128ths). Here the backdrops are drawn into a picture of their own (the page's size
+with MSAA; with `[video] menu_car_stage` smaller, the default on phones and tablets, at most 640 x 480, one sample), box-averaged down to 320 x 224 and blurred there across and
+then down with a 7-tap Gaussian (sigma 2.5 pixels, weights normalized to sum to 1), and the blurred copy is put over the
+picture at 76 / 128. The car and its shadow are put over it at the car's alpha (0x1D6378); while a car loads the stage stands.
+With `menu_car_stage` smaller the stage's shadow layers are drawn into a 640 x 480 picture of their own, one sample, laid over
+the page at the car's alpha squared, and the floor's reflection of the car is drawn at most 640 x 480, one sample; otherwise
+both are drawn at the page's size with MSAA, the shadow layers with the car.
 
 **The reflection** (env.mdl, 0x44EB10; `menu/stage_env.*`): a sphere map seen from 0.8 m above the car, the disc's middle the
 direction back toward the camera turned down 15 degrees about the view's x axis (the sign by the captures: the Ka's 20 frames

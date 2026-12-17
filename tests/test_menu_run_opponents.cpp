@@ -302,3 +302,27 @@ TEST(menu_stock_showroom_warm_without_database) {
     CHECK(d.warm_stock_showroom(0));
     CHECK(d.warm_next_ == 0 && d.stock_figures_.empty());
 }
+
+// Spec II's "all categories" (MGame.toggleMultiCategoryAI): the picker's field of the player's category alone, or of every one.
+TEST(menu_picker_every_category) {
+    menu::opponents::PickInput in;
+    in.player_label = "n0", in.player_category = 0;
+    for (int i = 0; i < 12; ++i) in.list.push_back((i % 2 ? "r" : "n") + std::to_string(i));
+    in.category = [](const std::string& label, int& c) {
+        c = label[0] == 'r' ? 1 : 0;
+        return true;
+    };
+    in.score = [](const std::string&) { return menu::opponents::F(0.5f); };
+    in.player_score = menu::opponents::F(0.5f), in.offset = menu::opponents::F(0.0f), in.range = menu::opponents::F(0.01f);
+    menu::ProgramRandom random{0x12345678};
+    int racing = 0, normal = 0;
+    for (int k = 0; k < 40; ++k)
+        for (const menu::opponents::Pick& p : menu::opponents::pick(in, random)) CHECK(p.car[0] == 'n' && p.car != "n0");
+    in.every_category = true;
+    for (int k = 0; k < 40; ++k)
+        for (const menu::opponents::Pick& p : menu::opponents::pick(in, random)) {
+            ++(p.car[0] == 'r' ? racing : normal);
+            CHECK(p.car != "n0");
+        }
+    CHECK(racing > 0 && normal > 0);
+}

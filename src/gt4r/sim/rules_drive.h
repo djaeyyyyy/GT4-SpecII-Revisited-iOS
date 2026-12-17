@@ -54,6 +54,9 @@ struct DrivelineBlock {
                                            // hold speed (0x360780): the settings page's gear chart's (sim::build_record sets it)
 };
 constexpr u32 kDriveline = 0x234;
+// A bound clutch pedal (PadFrame::clutch) works this driveline's clutch: not a gearbox without steps (kind 1 / 2), with
+// one gear (3) or of kind 4, nor layout 7's motors or an electric car (+0x13 4), whose clutch the car works itself.
+inline bool clutch_pedal_works(const DrivelineBlock& d) { return !(u8(d.kind - 1) < 4) && d.layout != 7 && d.x13 != 4; }
 
 // What these routines keep that the engine's record has no member for.
 struct DriveExtra {
@@ -157,7 +160,7 @@ void engine_torques(ex::Car& c, const DriveExtra& x, const std::array<F, 9>& lim
 // 0x350868: the condition's factor of the torque (`japan`: SCPS-17001 v1.05's 0x34AFD0, no loss for old oil).
 F condition_factor(const ex::Car& c, const std::array<F, 9>& limits, bool japan = false);
 // Ours: the driver's clutch pedal (PadFrame::clutch, Car::pedal) works the clutch, by GT3 Revisited's rules (its sim/exact
-// pedal_clutch): a pad-driven car in the manual gearbox (style 1) with an ordinary box. Otherwise Gran Turismo 4's clutch,
+// pedal_clutch): a pad-driven car in the manual gearbox (style 1) whose clutch it works (clutch_pedal_works). Otherwise Gran Turismo 4's clutch,
 // worked for the driver, with none of it left under the pedal.
 bool pedal_clutch(const ex::Car& c, const DrivelineBlock& d);
 // The torque it passes while it slips (its magnitude), the engine's torque `te` this step: the capacity

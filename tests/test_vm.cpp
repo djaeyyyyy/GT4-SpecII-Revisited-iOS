@@ -231,6 +231,9 @@ TEST(vm_operators_and_builtins) {
     CHECK(threw);
     auto call = [&](const V& of, const char* method, std::vector<V> args) { return vm.call(vm.attribute(of, method), args); };
     CHECK(call(V::string("r_tsukuba"), "substr", {V::integer(0), V::integer(2)}).as_string() == "r_");
+    // Spec II's beginWith and endWith (its prize page took every race for the Event Synthesizer's without them).
+    CHECK(call(V::string("eventgen_0000"), "beginWith", {V::string("eventgen")}).i == 1 && call(V::string("am_sunday_0001"), "beginWith", {V::string("eventgen")}).i == 0);
+    CHECK(call(V::string("1998cc"), "endWith", {V::string("cc")}).i == 1 && call(V::string("c"), "endWith", {V::string("cc")}).i == 0);
     CHECK(call(V::string("1abc"), "at", {V::integer(0)}).i == 49);
     CHECK(call(V::string("%d laps, %s, %.1f"), "format", {V::integer(3), V::string("wet"), V::number(2.25f)}).as_string() == "3 laps, wet, 2.2");
     // The program's own conversion: a whole number with a point before its last digits.

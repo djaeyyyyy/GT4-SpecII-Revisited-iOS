@@ -106,6 +106,8 @@ bool online_setup(App& app) {
     if (!d.builder) return false;
     if (loopback_only()) Session::set_advertise_lan(false);
     l.session().set_disc(*disc);
+    if (const DiscInfo& info = app.disc()->info(); info.specii) l.our_disc = info.psp_cars ? net::SpecIIDisc::PspCars : net::SpecIIDisc::Plain;
+    else l.our_disc = net::SpecIIDisc::None;
     net::name_the_game(l.session()); // (the game tag for the relay server: net/version_check.h)
     net::CarBuilder* b = d.builder.get();
     l.digest_car = [b](const net::CarChoice& c) { return b->digest(c); };

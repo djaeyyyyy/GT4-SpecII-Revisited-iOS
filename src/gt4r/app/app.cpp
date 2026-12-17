@@ -8,14 +8,17 @@
 #include "gt4r/app/updates.h"
 
 #include "gt4r/input/player_controls.h"
+#include "gt4r/menu/game.h"
 #include "gt4r/menu/program_tables.h"
 
 #include "app/button_prompts.h"
 #include "app/online_lobby.h"
 #include "net/join_link.h"
 #include "base/file.h"
+#include "base/flight_recorder.h"
 #include "base/log.h"
 #include "base/log_file.h"
+#include "base/screen_stack.h"
 #include "formats/png_writer.h"
 #include "formats/texture_pack.h"
 #include "game/gt_save.h"
@@ -160,6 +163,7 @@ bool App::init(int argc, char** argv) {
         SDL_CreateDirectory(dir.c_str());
         gt3r::log_file::open(dir);
     }
+    gt3r::flight_recorder::record("app", "init %s", GT4R_VERSION);
     if (const char* c = SDL_getenv("GT4R_CRASH_TEST")) gt3r::platform::crash_test(c); // throw | segv | abort
     const bool mobile = gt3r::platform::is_mobile();
     // Phones and tablets have no command line: <user data>/args.txt holds one argument a line (for tests), and "--env NAME=value"
@@ -232,9 +236,9 @@ bool App::init(int argc, char** argv) {
     if (auto cfg = gt3r::IniDocument::load(config_path_)) config_ = std::move(*cfg);
     // iOS: the disc images and folders picked in the Files app's picker are readable again (their bookmarks), and those of the
     // app's own folder from an earlier install are found in this one's (the engine's platform/ios_files.h). Elsewhere nothing.
+    load_discs();
     {
-        bool restored = gt3r::platform::restore_disc_access(config_, data_dir_);
-        restored = gt3r::platform::restore_folder_access(config_, "music", "folder", data_dir_) || restored;
+        bool restored = gt3r::platform::restore_folder_access(config_, "music", "folder", data_dir_);
         restored = gt3r::platform::restore_folder_access(config_, "saves", "folder", data_dir_) || restored;
         if (restored) save_config();
     }
@@ -271,7 +275,8 @@ bool App::init(int argc, char** argv) {
     // ignores it).
     gpu.pipeline_cache = user_data_dir() + "vulkan_pipelines.cache";
     gpu.angle = video_.gpu != settings::Gpu::GlesDriver;
-    gpu.stencil = true; // the cars' reflections on the frame alpha (CarVisual::Options::frame_alpha), where the device has one
+    // A stencil for the cars' reflections per pixel (CarVisual::Options::frame_alpha), where the setting asks for it
+    gpu.stencil = gt3r::render::wants_per_pixel(video_.car_reflections, gt3r::platform::is_mobile());
     bool use_gpu = video_.gpu != settings::Gpu::Off;
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--no-gpu") use_gpu = false;
@@ -293,6 +298,7 @@ bool App::init(int argc, char** argv) {
         renderer_ = gpu_->renderer2d();
         gpu_->warm_pipelines();
         gt4_pipelines_.start(*gpu_);
+        prepare_rendering_passes();
         if (!run_.windowless) gt3r::platform::keep_composited(window_); // (macOS: no switching between the display's two ways of showing a full screen)
     } else {
         if (use_gpu) LOG_WARN("3D drawing is not available; continuing with the 2D screens only");
@@ -370,7 +376,7 @@ bool App::init(int argc, char** argv) {
     }
     if (scripted_) keep_pace_in_background();
     if (recorder_) apply_sound(); // (no music in a recording)
-    if (disc_path.empty()) disc_path = config_.get("game", "disc").value_or("");
+    if (disc_path.empty()) disc_path = remembered_disc();
     if (!disc_path.empty()) last_error_ = open_disc(disc_path);
     if (disc_) {
         push(make_hub_screen());
@@ -444,6 +450,15 @@ std::string App::open_disc(const std::string& path) {
         LOG_WARN("Could not open %s: %s", path.c_str(), e.what());
         return e.what();
     }
+    if (std::string refusal = disc_refusal(disc->info()); !refusal.empty()) {
+        LOG_WARN("Not opened: %s (%s)", path.c_str(), disc->info().description.c_str());
+        return refusal;
+    }
+    // The screens go first: they read the disc on threads of their own (a menu car's files, a race's results), which
+    // their destruction waits for.
+    gt3r::flight_recorder::record("screen", "clear (another disc)");
+    screens_.clear();
+    pending_.clear();
     if (audio_) audio_->stop_music(); // (it streams from the disc being closed)
     forget_disc_music();
     course_ahead_.forget();
@@ -467,12 +482,13 @@ std::string App::open_disc(const std::string& path) {
     }
     // The disc opened at the next start, the list of the discs opened, what this one is.
     const DiscInfo& d = disc_->info();
-    const std::string before = config_.serialize();
+    gt3r::flight_recorder::record("disc", "open %s (%s%s)", d.serial.c_str(), d.region.c_str(), d.game == Game::Prologue ? ", Prologue" : "");
+    const std::string before = discs_.serialize();
     std::vector<std::string> recent = recent_discs();
-    config_.set("game", "disc", saved);
-    gt3r::platform::save_recent_discs(config_, gt3r::platform::push_recent_disc(std::move(recent), saved));
-    gt3r::platform::save_disc_record(config_, saved, {d.serial, d.version, "", d.digest, d.key, d.description, d.verified, d.modified});
-    if (config_.serialize() != before) save_config();
+    discs_.set("game", "disc", saved);
+    gt3r::platform::save_recent_discs(discs_, gt3r::platform::push_recent_disc(std::move(recent), saved));
+    gt3r::platform::save_disc_record(discs_, saved, {d.serial, d.version, "", d.digest, d.key, d.description, d.verified, d.modified});
+    if (discs_.serialize() != before) save_discs();
     return {};
 }
 
@@ -492,6 +508,7 @@ db::SpecDb* App::db() {
                     const std::shared_ptr<const gt3r::CoreImage> image = disc_->program_image();
                     const menu::ProgramTables names = menu::ProgramTables::of(image);
                     db_->set_names(names.makers, names.tuners, names.countries); // (the mods' makers numbered after them)
+                    db_->set_dealer_lists(menu::dealer_lists_file(disc_->info().region)); // (the Mods page's dealer warnings)
                 } catch (const std::exception& e) {
                     LOG_WARN("Car makers: %s", e.what());
                 }
@@ -534,10 +551,7 @@ void App::request_disc(std::string path) {
 }
 
 void App::apply_screen_changes() {
-    for (; pops_ > 0 && !screens_.empty(); --pops_) screens_.pop_back();
-    pops_ = 0;
-    for (auto& s : pending_) screens_.push_back(std::move(s));
-    pending_.clear();
+    gt3r::apply_screen_changes(screens_, pending_, pops_); // (each change a recent event)
 }
 
 // --keys: each name is a pad button held for two frames and let go for six ("select+start": both
@@ -700,6 +714,7 @@ SDL_AppResult App::iterate() {
         }
     }
     frame_time_ns_ += Uint64(dt * 1e9);
+    if (sound_) sound_->update();
     // A frame that came long after the last one ended: the time went outside the frame's work.
     if (end_ticks_ && double(now - end_ticks_) / 1e6 > 250) LOG_WARN("Frame %d: %.0f ms between frames", frame_, double(now - end_ticks_) / 1e6);
 
@@ -712,8 +727,6 @@ SDL_AppResult App::iterate() {
     if (!chosen.empty()) {
         last_error_ = open_disc(chosen);
         if (last_error_.empty()) {
-            screens_.clear();
-            pending_.clear();
             push(make_hub_screen());
             if (config_.get("game", "start").value_or("game") != "hub") push(make_game_screen(*this)); // the game from power on
         }
@@ -825,6 +838,7 @@ SDL_AppResult App::iterate() {
     ui_->clear();
     back_button_ = {}; // (the page draws it again: page_header)
     if (!screens_.empty()) screens_.back()->render(*this, *ui_);
+    draw_parting();
     updates().dialog_render(*ui_); // (centered on whatever width the screen below laid out)
     if (touch_ui_) {
         touch_.set_safe_area(safe_area_window());
@@ -885,17 +899,23 @@ SDL_AppResult App::iterate() {
 #endif
     // A graphics driver that gave up never comes back, and the frames that never finish fill the memory: closed with a message.
     if (gpu_ && std::strstr(SDL_GetError(), "DEVICE_LOST")) {
+        gt3r::flight_recorder::record("gpu", "device lost");
         LOG_ERROR("The graphics device was lost: %s", SDL_GetError());
+        gt3r::platform::log_recent_events();
         if (!scripted_) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppName, "The graphics driver stopped responding, so the game has to close.", window_);
         return SDL_APP_FAILURE;
     }
     // Automatic car detail first: a slow frame takes the added detail away before the resolution, and it grows before the
     // resolution does. One of them at a time judges the frames.
+    // (Neither while a video export runs, its frames as slow as its renders make them (set_unpaced): the video has its own size,
+    // its renders every car's nearest model; both carry on afterwards from where they were.)
+    const bool judged = !unpaced_ && unjudged_frames_ == 0;
+    if (!unpaced_ && unjudged_frames_ > 0) --unjudged_frames_;
     const size_t detail_was = detail_.budget();
-    detail_.frame(wall_ms);
+    if (judged) detail_.frame(wall_ms);
     if (detail_.budget() != detail_was) LOG_INFO("Car detail: %zu triangles a picture (%.1f FPS)", detail_.budget(), fps_shown_);
     // (The menus hold it: their 3D is light, and their slow frames are loads and scripts a smaller picture would not help.)
-    if (const double ms = detail_.for_resolution(wall_ms); dynamic_on_ && ms >= 0 && (screens_.empty() || !screens_.back()->holds_dynamic_resolution()))
+    if (const double ms = detail_.for_resolution(wall_ms); dynamic_on_ && judged && ms >= 0 && (screens_.empty() || !screens_.back()->holds_dynamic_resolution()))
         if (const float s = dynamic_.frame(ms, double(SDL_GetTicksNS() - before_present) / 1e6); s != gpu_->render_scale()) {
             LOG_INFO("Dynamic resolution: %d %%", int(std::lround(s * 100)));
             if (s > gpu_->render_scale()) detail_.resolution_went_up();
@@ -990,6 +1010,9 @@ SDL_AppResult App::event(const SDL_Event& e) {
     // Songs copied in while the game was away (the Files app on phones), music access allowed or taken back meanwhile; no songs
     // measured while a phone's game is in the background.
     if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) follow_music_folder(true);
+    if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) gt3r::flight_recorder::record("app", "background");
+    else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) gt3r::flight_recorder::record("app", "foreground");
+    else if (e.type == SDL_EVENT_TERMINATING) gt3r::flight_recorder::record("app", "terminating");
     if (gt3r::platform::is_mobile() && (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_FOREGROUND))
         music_.library().set_away(e.type == SDL_EVENT_WILL_ENTER_BACKGROUND);
     SDL_Event local = e; // the pointer in UI units
@@ -1040,6 +1063,7 @@ void App::write_stats(double frame_ms) {
 }
 
 void App::shutdown() {
+    gt3r::flight_recorder::record("app", "shutdown");
     discord_status().shutdown(); // clears the Discord status
     recorder_.reset(); // (the video and its sound closed)
     // Screens are a stack: destroy the top screen before the one below it. A race started by
@@ -1056,6 +1080,7 @@ void App::shutdown() {
     gt3r::ui_font::set_borrowed_font({});
     vfs_.reset();
     disc_.reset();
+    if (parting_) SDL_DestroyTexture(parting_), parting_ = nullptr;
     gamma_pass_.reset();
     ui_.reset();
     input_.reset();
@@ -1069,6 +1094,38 @@ void App::shutdown() {
     if (window_) SDL_DestroyWindow(window_);
     gt3r::log_file::close();
     SDL_Quit();
+}
+
+void App::fade_out_picture(SDL_Texture* picture, float seconds) {
+    if (parting_) SDL_DestroyTexture(parting_);
+    parting_ = picture, parting_seconds_ = parting_left_ = std::max(seconds, 1e-3f), parting_ticks_ = 0;
+}
+
+void App::draw_parting() {
+    if (!parting_) return;
+    // Its time from the first drawing, a frame's step at most a 30th of a second (the race's first pictures may be long ones:
+    // the fade is seen whole).
+    const Uint64 now = SDL_GetTicksNS();
+    if (parting_ticks_) parting_left_ -= std::min(float(double(now - parting_ticks_) / 1e9), 1.0f / 30);
+    parting_ticks_ = now;
+    if (parting_left_ <= 0) {
+        SDL_DestroyTexture(parting_), parting_ = nullptr;
+        return;
+    }
+    const float scale = float(Ui::kHeight) / 480.0f, x = (ui_->width() - 640 * scale) / 2;
+    const float a = std::clamp(parting_left_ / parting_seconds_, 0.0f, 1.0f);
+    const SDL_FRect whole{x, 0, 640 * scale, 480 * scale};
+    // The menus' 4:3 page had black beside it: a wider screen's sides (16:9, filled) fade the same way, the race's picture
+    // behind them not seen before the page's.
+    if (x > 0) {
+        const SDL_FRect sides[2] = {{0, 0, x, 480 * scale}, {x + 640 * scale, 0, ui_->width() - (x + 640 * scale), 480 * scale}};
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, u8(a * 255));
+        SDL_RenderFillRects(renderer_, sides, 2);
+    }
+    SDL_SetTextureBlendMode(parting_, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaModFloat(parting_, a);
+    SDL_RenderTexture(renderer_, parting_, nullptr, &whole);
 }
 
 } // namespace gt4r

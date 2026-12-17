@@ -359,6 +359,30 @@ A save's files can be run through these routines of the disc's program: `gt4r_di
 The saves the reference made in the original, and the ones the save editor writes ([SAVE_EDITOR.md](../SAVE_EDITOR.md)), come back
 byte for byte.
 
+### GT4 Online's and Spec II's save (SCUS-97436; N = 0x3A170) ✔
+
+Spec II is built on the GT4 Online beta's program, and its save (`BASCUS-97436GAMEDATA`) follows that: checked on a save made
+in an emulator (every block, the 55 driven cars' slots) and by Spec II's program (addresses below are SCUS-97436's).
+
+- **The coding** is Gran Turismo 4's (the game data 0x1A6090 / 0x1A5F48, the same two fractions, key 0) but for the small
+  generator (0x52E318): `s = 17 s + 17`, then v = s with the bits of each byte reversed (the table 0x731C98), giving
+  `v ^ swap16(257 v + 257)`. The same generator codes the garage's header and slots.
+- **The profile** is 0x258 bytes: as here up to payload 0x8F, then u32 `withdrawnGT4` 0x90, `met_type` 0x94, 🔎 the account's
+  name 0x95 and password 0xB5, the B-spec book 0xE8. The diary on is 0x40 later.
+- **A garage entry's** bits 10 to 16 at +0x18 (above the 10 of the driving order) are all set, in an empty entry too (0x1FFFF);
+  Gran Turismo 4's are 0.
+- **A car's record** is 0x500 bytes: three sheets of 0x190 (as here to +0x178, +0x169 0xFF in a cleared one; the rest not
+  used, its last 5 bytes are garbage), then this record's +0x468 on at +0x4B0. The car driven's is at 0x1363C, the races' units on 0x80 later.
+- **The options' block** is 0x1228 bytes at 0x389B0: the same to Option +0x10F8 but `professional_control_1p`, `_2p` at +0x10DC,
+  +0x10E0; `strict_judgment` +0x10FC, `display_license_bestline` +0x1100; `split_race_laps` (+0x1104) to
+  `replay_color_correction` (+0x119C) 8 later; then char[0x40] `entrance_addr` +0x11AC (Spec II's scripts keep their settings
+  there), u32 `entrance_port` +0x11EC, `use_upnp`, `udp_bind_port_setting`, `udp_bind_port`. The zone on is 0xF0 later.
+- **The garage file** has 1,000 slots of 0x540 (the record's 0x500 all checked): 1,344,064 bytes.
+
+Ours reads and writes it as `save::Layout::Online`; what the state does not name is kept from the file (`release_image`). Up to
+0.9.9 SpecII Revisited wrote the US layout under Spec II's name: such a save reads, and the next save writes the program's
+layout, the earlier files copied to `BASCUS-97436GAMEDATA.0.9.9` (✔ tests `save_online_layout`, `save_specii_card`).
+
 ## The garage file
 
 Money and the full records of the cars not driven are here, tied to the game data by a 32-bit

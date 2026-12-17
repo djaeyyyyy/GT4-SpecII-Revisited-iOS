@@ -496,7 +496,7 @@ void engine_torques(ex::Car& c, const DriveExtra& x, const std::array<F, 9>& lim
     c.torque_friction = x.e.friction * c.omega; // (0x620E14 0: the friction's other rule unused)
 }
 
-bool pedal_clutch(const ex::Car& c, const DrivelineBlock& d) { return c.pedal.on != 0 && style_of(c) == 1 && !(u8(d.kind - 1) < 4); }
+bool pedal_clutch(const ex::Car& c, const DrivelineBlock& d) { return c.pedal.on != 0 && style_of(c) == 1 && clutch_pedal_works(d); }
 
 F pedal_clutch_torque(const ex::Car& c, const DriveExtra& x, F te) {
     F tc = ex::pedal_clutch_capacity(c);

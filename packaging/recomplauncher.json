@@ -6,9 +6,9 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your disc image (.iso or .chd) of Gran Turismo 4: the US (SCUS-97328), European (SCES-51719) or Japanese (SCPS-17001) release, or the Japanese Gran Turismo 4 Prologue (SCPS-15055).",
+      "label": "Your disc image (.iso or .chd) of Gran Turismo 4 Spec II, or of Spec II with the PSP cars patch (SCUS-97436).",
       "formats": [{ "type": "file", "extensions": ["iso", "chd"] }],
-      "check": { "ids": ["SCUS-97328", "SCES-51719", "SCPS-17001", "SCPS-15055"] }
+      "check": { "ids": ["SCUS-97436"] }
     }
   ],
   "start": {

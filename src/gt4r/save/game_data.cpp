@@ -368,6 +368,47 @@ constexpr size_t kJapanShift = 0x20, kJapanPayloadSize = kPayloadSize + kJapanSh
 // option's reset 0x4363A0 in each program).
 constexpr size_t kJapanMoved[][3] = {{0x1184, 0x1180, 0x10}, {0x1194, 0x1190, 0x10}, {0x1180, 0x11A0, 4}};
 
+// GT4 Online's payload (SCUS-97436, Spec II's program: written whole by 0x316B78, the options by 0x3135F8): the profile 0x258 bytes
+// (met_type a word at 0x94, after withdrawnGT4; the account's name and password; the B-spec book at 0xE8), a car's
+// record 0x500 (each settings sheet 0x190), the options' block 0x1228.
+constexpr size_t kOnlinePayloadSize = 0x3A170, kOnlineRecord = 0x500, kOnlineSheet = 0x190, kOnlineRiding = 0x1363C, kOnlineMetType = 0x94,
+                 kOnlineOptionHead = 0x389B0;
+constexpr u32 kOnlineOptionBlock = 0x1228;
+// A sheet's byte +0x169: 0xFF in a cleared record there (0x303CA0), 0 in Gran Turismo 4's; turned over so that either's
+// cleared record is the other's.
+constexpr size_t kOnlineSheetByte = 0x169;
+// A garage entry's bits 10 to 16 at +0x18: all set in each entry there, a car's and an empty one's, 0 in Gran Turismo 4's;
+// turned over likewise. (`garage_list`: where the payload given has its list.)
+constexpr u32 kOnlineEntryBits = 0x1FC00;
+void turn_garage_entries(Bytes& b, size_t garage_list) {
+    for (size_t i = 0; i < GameState::kGarageSize; ++i) {
+        const size_t o = garage_list + 0x20 * i + 0x18;
+        put32(b, o, get32(b, o) ^ kOnlineEntryBits);
+    }
+}
+constexpr size_t online_option(size_t at) { return 0x389A8 + at; }
+// [ours, GT4 Online's, bytes] of what both hold. Of the options, +0x10DC and +0x10E0 are others there (professional_control_1p,
+// _2p), and the fields from split_race_laps on are 8 later (strict_judgment, display_license_bestline before them).
+constexpr size_t kOnlineMoved[][3] = {
+    {0x10, 0x10, 0x80},                                                                         // the profile, to withdrawnGT4p
+    {kBspecBook, 0xE8, 0x180},                                                                  // the B-spec driver's book
+    {kDiaryCount, kDiaryCount + 0x40, kRidingRecord - kDiaryCount},                             // the diary, today, the garage's list
+    {kRaceUnits, kRaceUnits + 0x80, kOptionHead - kRaceUnits},                                  // the records to the used cars
+    {option(0x0C), online_option(0x0C), 0x10DC - 0x0C},                                         // the options
+    {option(0x10E4), online_option(0x10E4), 0x10FC - 0x10E4}, {option(0x10FC), online_option(0x1104), 0x11A4 - 0x10FC},
+    {kGameZone, kGameZone + 0xF0, kPayloadSize - kGameZone},                                    // the zone on
+};
+// The options of GT4 Online's own: the server's address (Spec II's scripts keep their settings there), and numbers.
+constexpr size_t kEntranceAddr = 0x11AC, kEntranceAddrSize = 0x40;
+constexpr std::pair<const char*, size_t> kOnlineNumbers[] = {
+    {"strict_judgment", 0x10FC}, {"display_license_bestline", 0x1100}, {"entrance_port", 0x11EC},
+    {"use_upnp", 0x11F0}, {"udp_bind_port_setting", 0x11F4}, {"udp_bind_port", 0x11F8},
+};
+
+bool whole(ByteSpan p, size_t n) {
+    return p.size() >= n && get32(p, 0) == kPayloadMagic && get32(p, 4) == u32(-s32(n - 0x10)) && get32(p, 8) == crc32(p.subspan(0x10, n - 0x10));
+}
+
 void fill_header(Bytes& b) {
     put32(b, 0, kPayloadMagic), put32(b, 4, u32(-s32(b.size() - 0x10))), put32(b, 12, 0);
     put32(b, 8, crc32(ByteSpan(b.data() + 0x10, b.size() - 0x10)));
@@ -377,13 +418,54 @@ void fill_header(Bytes& b) {
 
 Layout layout_of_product(const std::string& product) {
     const std::string p = product.size() > 2 && product[0] == 'B' ? product.substr(2) : product;
+    if (p == "SCUS-97436") return Layout::Online;
     return p == "SCPS-17001" || p == "SCAJ-30007" ? Layout::Japan : Layout::Us;
 }
 
-size_t payload_size(Layout l) { return l == Layout::Japan ? kJapanPayloadSize : kPayloadSize; }
+size_t payload_size(Layout l) { return l == Layout::Japan ? kJapanPayloadSize : l == Layout::Online ? kOnlinePayloadSize : kPayloadSize; }
 
-Bytes to_layout(ByteSpan p, Layout l) {
+Cipher cipher_of(Layout l) { return l == Layout::Online ? Cipher::Online : Cipher::Gt4; }
+SlotFormat slot_format(Layout l) { return l == Layout::Online ? kOnlineSlot : SlotFormat{}; }
+size_t garage_file_size(Layout l) { return 0x40 + GameState::kGarageSize * slot_format(l).size; }
+Layout garage_layout(size_t file_size, Layout l) { return l == Layout::Online && file_size < garage_file_size(l) ? Layout::Us : l; }
+
+Bytes record_to_layout(ByteSpan r, Layout l) {
+    if (l != Layout::Online || r.size() < CarRecord::kSize) return Bytes(r.begin(), r.end());
+    Bytes b(kOnlineRecord, 0);
+    for (size_t i = 0; i < 3; ++i) {
+        std::memcpy(b.data() + kOnlineSheet * i, r.data() + CarRecord::kSheet * i, CarRecord::kSheet);
+        b[kOnlineSheet * i + kOnlineSheetByte] ^= 0xFF;
+    }
+    std::memcpy(b.data() + kOnlineSheet * 3, r.data() + CarRecord::kSheet * 3, CarRecord::kSize - CarRecord::kSheet * 3);
+    return b;
+}
+
+Bytes record_from_layout(ByteSpan r, Layout l) {
+    if (l != Layout::Online || r.size() < kOnlineRecord) return Bytes(r.begin(), r.begin() + std::ptrdiff_t(std::min(r.size(), CarRecord::kSize)));
+    Bytes b(CarRecord::kSize, 0);
+    for (size_t i = 0; i < 3; ++i) {
+        std::memcpy(b.data() + CarRecord::kSheet * i, r.data() + kOnlineSheet * i, CarRecord::kSheet);
+        b[CarRecord::kSheet * i + kOnlineSheetByte] ^= 0xFF;
+    }
+    std::memcpy(b.data() + CarRecord::kSheet * 3, r.data() + kOnlineSheet * 3, CarRecord::kSize - CarRecord::kSheet * 3);
+    return b;
+}
+
+Bytes to_layout(ByteSpan p, Layout l, ByteSpan base) {
     if (l == Layout::Us || p.size() < kPayloadSize) return Bytes(p.begin(), p.end());
+    if (l == Layout::Online) {
+        Bytes b(kOnlinePayloadSize, 0);
+        if (base.size() >= kOnlinePayloadSize) std::memcpy(b.data(), base.data(), kOnlinePayloadSize);
+        else put32(b, online_option(0x1100), 1); // (display_license_bestline, as the user's save from the console's program has it)
+        for (const auto& m : kOnlineMoved) std::memcpy(b.data() + m[1], p.data() + m[0], m[2]);
+        turn_garage_entries(b, kGarageList + 0x40);
+        put32(b, kOnlineMetType, p[0x90]);
+        const Bytes record = record_to_layout(p.subspan(kRidingRecord, CarRecord::kSize), l);
+        std::memcpy(b.data() + kOnlineRiding, record.data(), record.size());
+        put32(b, kOnlineOptionHead, kOnlineOptionBlock);
+        fill_header(b);
+        return b;
+    }
     Bytes b(kJapanPayloadSize, 0);
     std::memcpy(b.data(), p.data(), kGameZone);
     std::memcpy(b.data() + kGameZone + kJapanShift, p.data() + kGameZone, kPayloadSize - kGameZone);
@@ -402,6 +484,18 @@ std::optional<Bytes> from_layout(ByteSpan p, Layout l) {
         if (!valid_game(p)) return std::nullopt;
         return Bytes(p.begin(), p.begin() + kPayloadSize);
     }
+    if (l == Layout::Online) {
+        if (!whole(p, kOnlinePayloadSize)) return std::nullopt;
+        Bytes b(kPayloadSize, 0);
+        for (const auto& m : kOnlineMoved) std::memcpy(b.data() + m[0], p.data() + m[1], m[2]);
+        turn_garage_entries(b, kGarageList);
+        b[0x90] = p[kOnlineMetType];
+        const Bytes record = record_from_layout(p.subspan(kOnlineRiding, kOnlineRecord), l);
+        std::memcpy(b.data() + kRidingRecord, record.data(), record.size());
+        put32(b, kOptionHead, 0x11C0);
+        fill_header(b);
+        return b;
+    }
     if (p.size() < kJapanPayloadSize || get32(p, 0) != kPayloadMagic || get32(p, 4) != u32(-s32(kJapanPayloadSize - 0x10)) ||
         get32(p, 8) != crc32(ByteSpan(p.data() + 0x10, kJapanPayloadSize - 0x10)))
         return std::nullopt;
@@ -419,6 +513,42 @@ std::optional<Bytes> from_layout(ByteSpan p, Layout l) {
     put32(b, kOptionHead, 0x11C0);
     fill_header(b);
     return b;
+}
+
+std::optional<FilePayload> read_file_payload(ByteSpan file, Layout l) {
+    for (const Layout at : {l, Layout::Us}) {
+        if (at != l && l != Layout::Online) break;
+        std::optional<Bytes> release = unscramble(file, 0, FileKind::GameData, cipher_of(at));
+        if (!release) continue;
+        if (std::optional<Bytes> payload = from_layout(*release, at)) return FilePayload{std::move(*payload), std::move(*release), at};
+    }
+    return std::nullopt;
+}
+
+Bytes write_game_file(ByteSpan payload, const GameState& s, Layout l, u32 random, Bytes* release) {
+    Bytes b = to_layout(payload, l, s.release_image);
+    if (l == Layout::Online) {
+        put_text(b, online_option(kEntranceAddr), kEntranceAddrSize, s.option_text("entrance_addr"));
+        for (const auto& [name, at] : kOnlineNumbers)
+            if (const auto it = s.options.find(name); it != s.options.end())
+                if (const s32* v = std::get_if<s32>(&it->second)) put32(b, online_option(at), u32(*v));
+        fill_header(b);
+    }
+    Bytes file = scramble(b, 0, random, FileKind::GameData, cipher_of(l));
+    if (release) *release = std::move(b);
+    return file;
+}
+
+void read_release_options(const FilePayload& file, GameState& s) {
+    s.release_image.clear();
+    if (file.layout != Layout::Online) return;
+    s.release_image = file.release;
+    for (const auto& [name, at] : kOnlineNumbers) s.options[name] = s32(get32(file.release, online_option(at)));
+    // (Spec II's settings, "r=0;o=-1;..": the Online Beta's own server address is none.)
+    if (const std::string text = get_text(file.release, online_option(kEntranceAddr), kEntranceAddrSize); text.find('=') != std::string::npos) {
+        s.options["entrance_addr"] = text;
+        s.mend_specii_options();
+    }
 }
 
 bool read_game(ByteSpan p, GameState& s, const Codes& codes, std::vector<int>* records_wanted) {

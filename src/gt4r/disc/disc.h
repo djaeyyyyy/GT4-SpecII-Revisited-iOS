@@ -27,7 +27,8 @@ struct DiscInfo {
     std::string video;    // SYSTEM.CNF VMODE
     std::string volume_id;
     Game game = Game::GT4;
-    bool specii = false; // SCUS-97436 Spec II ELF, using GT4 assets and v7 scripts
+    bool specii = false; // Spec II, with or without more cars: its ELF (GT4 Online's), GT4 assets and v7 scripts
+    bool psp_cars = false; // Spec II with the "PSP cars" patch
     bool verified = false; // a release in the tested list with that release's files
     bool modified = false; // a release in the list whose files are not that release's
     std::string description;
@@ -44,6 +45,12 @@ struct DiscInfo {
     // The menus' language it starts in ("US", "GB", "JP", "KR", "CN", "TW"; Europe's player chooses one at every start).
     std::string language = "US";
 };
+
+// The disc images this game plays, in a sentence for the player.
+const char* playable_discs();
+// Why the game does not start from a disc that can be read (the tools and tests open every release), with playable_discs(); empty
+// for Spec II.
+std::string disc_refusal(const DiscInfo& info);
 
 // One of the disc's volumes (GT4.VOL, GT4L1.VOL).
 struct VolumeInfo {

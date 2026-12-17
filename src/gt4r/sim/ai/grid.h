@@ -59,4 +59,10 @@ std::vector<GridEntry> grid_for(const db::RaceEvents& events, const menu::RaceRe
 // The same from a generator word of `seed` (0: the program's start).
 std::vector<GridEntry> grid_for(const db::RaceEvents& events, const menu::RaceRequest& request, u32 seed);
 
+// The row a championship's field, rules and drivers' pace come from: its race's own (`race`, the series' label with the race's
+// number), which the program enters the field by (0x3BB440, the session's code 0x3EF388); the series' row when the race has no
+// pool. GT4's two pools are the same; Spec II leaves its GT300, GT500 and Clubman series' rows without one, and one car in its
+// Eight Cylinder's.
+std::string field_race(const db::RaceEvents& events, const std::string& race, const std::string& series);
+
 } // namespace gt4r::sim::ai

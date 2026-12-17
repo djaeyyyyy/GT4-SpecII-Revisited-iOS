@@ -152,7 +152,7 @@ std::vector<Pick> pick(const PickInput& in, ProgramRandom& random) {
     for (const std::string& label : in.list) {
         int c = 0;
         if (in.category && in.category(label, c)) last = c;
-        if (!category_allowed(player, match_category(last))) continue;
+        if (!in.every_category && !category_allowed(player, match_category(last))) continue;
         list.push_back({label, in.score ? in.score(label) : F::raw(0)});
     }
     const F target = in.player_score + in.offset;

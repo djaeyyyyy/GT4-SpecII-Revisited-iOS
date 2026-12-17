@@ -35,6 +35,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
+# The online scoreboard's signing key (cmake/scores_key.cmake, docs/specs/scoreboard.md): builds made here sign the best laps
+# they upload, and the website takes laps only from them. Empty in a fork's pull request: that build offers no uploads.
+env:
+  GT4R_SCORES_SIGNING_KEY: ${{ secrets.GT4R_SCORES_SIGNING_KEY }}
+
 # Desktop: build the app, gt4tool and the unit tests on macOS, Linux and Windows and run the
 # tests that need no disc image (the tests that read game data skip without GT4R_DISC).
 # Android: build the debug APK with the pinned NDK (a pull request's: arm64-v8a only; master's: arm64-v8a + x86_64).

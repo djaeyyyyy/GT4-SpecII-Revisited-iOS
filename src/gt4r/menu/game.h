@@ -218,6 +218,8 @@ constexpr size_t kLicenseUnit = 0x1F8, kLicenseUnits = 125, kCourseUnit = 0x238,
 
 // The zone of a program's region (MOption::setGameZoneDefault): its car lists' name ("CN_carlist").
 std::string game_zone_of(const std::string& region);
+// Gran Turismo mode's dealers' lists of a new game's zone (projects/gtmode/US_carlist.adc; db::DealerLists).
+std::string dealer_lists_file(const std::string& region);
 
 struct GameState {
     // Which project and page the menus go to and came from (MGame's attributes).
@@ -339,6 +341,9 @@ struct GameState {
     // Everything saved that is not named above, as the last loaded game had it (a new game: as
     // the program's constructors make it). The save module writes the named fields over it.
     Bytes saved_image;
+    // A release's game data whose layout holds more than saved_image's (GT4 Online's, Spec II's): the payload as it was read
+    // or written last, for the fields of its own. Empty: none yet.
+    Bytes release_image;
 
     // The title's demonstrations (MDemonstration, Status + 0x3B018; made by 0x434590): the kind of the one chosen (0 none,
     // 1 autodemo, 2 menu, 3 replay, 4 skip_replay), its name and argument, and the counts the autodemo sequence keeps.
@@ -363,6 +368,13 @@ struct GameState {
     // diary sets it (0x42F0E0), as does setNeedSave.
     bool need_save = false;
     bool during_quick_menu = false;
+    // Spec II's own (its plugin's MGame.overrideLaps): the laps an event or a championship's race runs instead of its row's,
+    // -1 its row's. The Event Synthesizer sets it, the race's menus read it and multiply it by the lap option, the prize page
+    // pays by it, and Gran Turismo mode's project puts it back to -1. Not saved.
+    s32 override_laps = -1;
+    // Spec II's own (its plugin's MGame.toggleMultiCategoryAI): the opponent picker takes cars of every category, not only the
+    // player's car's. The Event Synthesizer sets it ("all categories"), Gran Turismo mode's project clears it. Not saved.
+    bool multi_category_ai = false;
 
     // A race sequence (the menus left for a race, until they are back): what its result routines
     // keep between its runs. A sequence starts when the scripts that asked for it finish.
@@ -375,9 +387,6 @@ struct GameState {
         bool license_open = false;
         DayEvent license_day;       // type 0 until a graded run
         u32 license_best = kNoTime; // the sequence's best graded time (0x11CB38 starts it at 359,999,999)
-        // Payouts applied by race_finished; matching calls from the disc's result scripts are
-        // consumed so the same prize is never credited twice.
-        std::vector<s64> paid_prizes_pending;
         // A course visit's sequence (the free run 1, practice 3, photo drive 4, machine test 6) puts one day when it
         // ends, whatever its runs (0x1179F8, 0x1184DC, 0x11B0D8, 0x115E90): the course's code and the kind (0: none).
         u8 course_kind = 0;
