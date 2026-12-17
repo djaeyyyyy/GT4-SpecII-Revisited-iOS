@@ -421,3 +421,177 @@ TEST(ai_disc_pit_and_finish) {
     CHECK(on_pit_line);
     CHECK(stopped);
 }
+
+namespace {
+
+// Minimal synthetic Cars mock for no-disc AI tests.
+struct SyntheticCars final : sim::ai::Cars {
+    std::vector<gt3r::sim::exact::Car> recs;
+    std::vector<race::CarState> states;
+    std::vector<sim::Spec> specs;
+    std::vector<sim::Extra> extras;
+    sim::RoadGround ground_obj;
+
+    explicit SyntheticCars(size_t n) : recs(n), states(n), specs(n), extras(n) {
+        for (size_t i = 0; i < n; ++i) {
+            recs[i].dt = gt3r::ee::F(1.0f / 60.0f);
+            recs[i].inv_dt = gt3r::ee::F(60.0f);
+            recs[i].p.top_speed = gt3r::ee::F(60.0f);
+            recs[i].p.brake_coef = gt3r::ee::F(0.05f);
+            recs[i].p.weight = gt3r::ee::F(1000.0f * 9.8f);
+            recs[i].p.max_lock = gt3r::ee::F(0.6f);
+            recs[i].p.body_width = gt3r::ee::F(1.7f);
+            recs[i].p.body_front = gt3r::ee::F(2.0f);
+            recs[i].p.body_rear = gt3r::ee::F(2.0f);
+            recs[i].fwd.y = gt3r::ee::F(1.0f);
+            recs[i].lat.x = gt3r::ee::F(1.0f);
+            for (int w = 0; w < 4; ++w) {
+                recs[i].w[size_t(w)].wear_grip = gt3r::ee::F(1.0f);
+                extras[i].tires.tire[size_t(w)].mu[0] = gt3r::ee::F(1.0f);
+            }
+        }
+    }
+
+    size_t size() const override { return recs.size(); }
+    const gt3r::sim::exact::Car& record(size_t i) const override { return recs[i]; }
+    const race::CarState& state(size_t i) const override { return states[i]; }
+    const sim::Spec& spec(size_t i) const override { return specs[i]; }
+    bool loose() const override { return false; }
+    const sim::RoadGround& ground() const override { return ground_obj; }
+    const sim::Extra& extra(size_t i) const override { return extras[i]; }
+};
+
+// Synthetic ADLN course: straight -> gentle curve -> sharp hairpin shortly after.
+course::AiData make_sbend_ai_data() {
+    course::AiData d;
+    d.format = course::AiData::Format::Floats;
+    for (int c = 0; c < 4; ++c) {
+        std::array<u8, 0x80> s{};
+        s[0] = 100; // brake 100%
+        s[1] = 100; // corner scale 100%
+        s[2] = 100; // corner offset 0
+        s[3] = 40;  // yaw gain 2.0
+        s[6] = 70;  // full look speed 140 km/h
+        s[7] = 5;   // look min 5 m
+        s[8] = 30;  // look max 30 m
+        s[14] = 50; // front weight 50%
+        s[16] = 9;  // steer rate 90 deg/s
+        s[18] = 80; // pit speed 80 km/h
+        d.sets[size_t(c)] = s;
+    }
+    auto add_pt = [&](u8 kind, float x, float y, float h, float r) {
+        course::AiLinePoint p;
+        p.kind = kind;
+        p.x = x;
+        p.y = y;
+        p.heading = h;
+        p.radius = r;
+        d.lines[6].push_back(p);
+    };
+    add_pt(0, 0.0f, 0.0f, 0.0f, 0.0f);       // straight
+    add_pt(0, 0.0f, -60.0f, 0.0f, 0.0f);     // straight
+    add_pt(1, 0.0f, -120.0f, 0.0f, 120.0f);  // gentle fast left curve
+    add_pt(2, -10.0f, -145.0f, 0.2f, -12.0f);// sharp tight hairpin right
+    add_pt(0, 20.0f, -155.0f, 1.5f, 0.0f);   // exit straight
+    return d;
+}
+
+} // namespace
+
+TEST(ai_original_mode_parity) {
+    SyntheticCars cars(2);
+    cars.states[0].course_v = 0.0f;
+    cars.states[1].course_v = 10.0f;
+    cars.recs[1].speed = gt3r::ee::F(25.0f);
+    const course::AiData data = make_sbend_ai_data();
+    const sim::Program program;
+    const size_t comp[1] = {1};
+
+    sim::ai::Pace p_default;
+    CHECK(p_default.ai_mode == sim::ai::AiMode::Original);
+    sim::ai::Field f1(cars, data, program, comp, p_default);
+    std::vector<race::CarInput> in1(2);
+    f1.drive(in1);
+
+    sim::ai::Pace p_explicit;
+    p_explicit.ai_mode = sim::ai::AiMode::Original;
+    p_explicit.ai_rubberband_scale = 0.0f; // must be ignored in Original mode
+    p_explicit.ai_aggression = 1.0f;       // must be ignored in Original mode
+    sim::ai::Field f2(cars, data, program, comp, p_explicit);
+    std::vector<race::CarInput> in2(2);
+    f2.drive(in2);
+
+    CHECK(f1.time_scale_bits(0) == f2.time_scale_bits(0));
+    CHECK(f1.time_scale_bits(1) == f2.time_scale_bits(1));
+    CHECK(in1[1].throttle == in2[1].throttle);
+    CHECK(in1[1].brake == in2[1].brake);
+    CHECK(in1[1].steer_angle == in2[1].steer_angle);
+}
+
+TEST(ai_enhanced_rubberband_off) {
+    SyntheticCars cars(2);
+    cars.states[0].lap = 1;
+    cars.states[0].course_v = 200.0f;
+    cars.states[1].lap = 0;
+    cars.states[1].course_v = 0.0f;
+    const course::AiData data = make_sbend_ai_data();
+    const sim::Program program;
+    const size_t comp[1] = {1};
+
+    sim::ai::Pace pace;
+    pace.ai_mode = sim::ai::AiMode::Enhanced;
+    pace.ai_rubberband_scale = 0.0f;
+    pace.band_mode = 0;
+    pace.fast_pct = 20;
+    pace.fast_start_m = 10;
+    pace.fast_full_10m = 5;
+    pace.slow_pct = 20;
+    pace.slow_start_m = 10;
+    pace.slow_full_10m = 5;
+
+    sim::ai::Field field(cars, data, program, comp, pace);
+    sim::ai::Field::Band b;
+    b.on = true;
+    b.mode = 0;
+    b.fast = gt3r::ee::F(0.2f);
+    b.fast_start = gt3r::ee::F(10.0f);
+    b.fast_full = gt3r::ee::F(50.0f);
+    b.slow = gt3r::ee::F(0.2f);
+    b.slow_start = gt3r::ee::F(10.0f);
+    b.slow_full = gt3r::ee::F(50.0f);
+    b.global = gt3r::ee::F::raw(0x3F7FFFFE);
+    field.set_band(b);
+
+    std::vector<race::CarInput> in(2);
+    field.drive(in);
+    CHECK(field.time_scale_bits(0) == 0x3F800000u);
+    CHECK(field.time_scale_bits(1) == 0x3F800000u);
+}
+
+TEST(ai_enhanced_multistep_braking) {
+    SyntheticCars cars(1);
+    cars.recs[0].speed = gt3r::ee::F(45.0f); // fast approach into gentle curve followed by sharp hairpin
+    const course::AiData data = make_sbend_ai_data();
+    const sim::Program program;
+    const size_t comp[1] = {0};
+
+    sim::ai::Pace p_enh;
+    p_enh.ai_mode = sim::ai::AiMode::Enhanced;
+    p_enh.ai_aggression = 0.5f;
+    sim::ai::Field field(cars, data, program, comp, p_enh);
+
+    // Place driver right before the gentle curve with the sharp hairpin 25 m beyond it.
+    sim::ai::Field::Probe pr = field.probe_get(0);
+    pr.line = 6;
+    pr.next = 2;
+    pr.mode = 0;
+    pr.next_kind = 1;
+    pr.v_cur = gt3r::ee::F(60.0f);
+    pr.v_next = gt3r::ee::F(50.0f); // gentle curve looks fast on its own
+    field.probe_set(0, pr);
+
+    (void)field.probe_braking(0);
+    const sim::ai::Field::Probe after = field.probe_get(0);
+    // Enhanced lookahead must see the hairpin beyond the gentle curve and enter braking early.
+    CHECK(after.status >= 1);
+}
