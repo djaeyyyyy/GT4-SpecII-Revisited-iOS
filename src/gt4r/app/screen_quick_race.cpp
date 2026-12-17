@@ -46,6 +46,7 @@
 #include "app/text_keyboard.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -511,12 +512,25 @@ private:
             if (e.kind == Kind::Arcade && e.course == label) return e.course_name;
         return label;
     }
-    // The custom race's field size (up to 32), the player's included.
+    // The custom race's field size (player included): 16 on short/tight start-straight circuits
+    // (such as Tokyo R246 and Tsukuba), up to 32 on full-length circuits.
     int field_size(const std::string& course) {
         if (course.empty()) return 1;
         if (const auto it = fields_.find(course); it != fields_.end()) return it->second;
-        // Custom Quick Race owns its grid and can place all 32 cars even when the original Arcade menu reports
-        // a smaller preset field for this course.
+        std::string low = course;
+        for (char& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (low.rfind("r_", 0) == 0) low.erase(0, 2);
+        static const char* const kShortGridCourses[] = {
+            "tokyo", "r246", "tsukuba", "autumn_mini", "autumnring_mini",
+            "motor_sports", "citta", "costa", "amalfi", "george", "paris",
+            "opera", "hongkong", "seoul", "cote", "monaco", "clubman",
+            "beginner", "driving_park", "gymkhana"
+        };
+        for (const char* key : kShortGridCourses) {
+            if (low.find(key) != std::string::npos) {
+                return fields_[course] = std::min(gt3r::net::kMaxRaceCars, 16);
+            }
+        }
         return fields_[course] = gt3r::net::kMaxRaceCars;
     }
     void fit_field() {
@@ -550,10 +564,64 @@ private:
                 error_ = "Arcade draws no opponents for this car: choose them one by one.";
                 return;
             }
-            std::vector<PickedCar> out = drawn;
-            for (size_t k = out.size(); k < size_t(count) && k < custom_.opponents.size(); ++k) out.push_back(custom_.opponents[k]);
-            while (int(out.size()) < count) out.push_back(drawn[out.size() % drawn.size()]);
-            custom_.opponents = out;
+            // Prioritize unique car models first, allowing at most 2 units per model (second paint preferred).
+            std::vector<PickedCar> out;
+            std::unordered_map<std::string, int> model_counts;
+            for (const PickedCar& c : drawn) {
+                if (int(out.size()) >= count) break;
+                if (model_counts[c.label] >= 2) continue;
+                model_counts[c.label]++;
+                out.push_back(c);
+            }
+            if (int(out.size()) < count) {
+                for (size_t k = out.size(); k < size_t(count) && k < custom_.opponents.size(); ++k) {
+                    const PickedCar& c = custom_.opponents[k];
+                    if (c.label.empty() || model_counts[c.label] >= 2) continue;
+                    model_counts[c.label]++;
+                    out.push_back(c);
+                }
+            }
+            if (int(out.size()) < count) {
+                try {
+                    std::vector<Value> list_items;
+                    list_items.reserve(cars_->cars().size());
+                    for (const CarCatalog::Car& c : cars_->cars()) list_items.push_back(Value::string(c.label));
+                    const bool is_dirt = custom_.course.find("dirt") != std::string::npos || custom_.course.find("snow") != std::string::npos;
+                    const Value car_obj = call(vm, "gtmenu::MCarGarage", {Value::string(custom_.car.label)});
+                    const Value extra = call(vm, "gtmenu::MCarData::PickUpEnemyCars", {
+                        car_obj, Value::array(std::move(list_items)),
+                        Value::number(float(std::clamp(fill_level_, -10, 10)) * 0.01f),
+                        Value::number(0.03f), Value::integer(count), Value::integer(is_dirt ? 1 : 0)
+                    });
+                    if (const std::vector<Value>* items = extra.items()) {
+                        for (const Value& row : *items) {
+                            if (int(out.size()) >= count) break;
+                            const std::vector<Value>* pair = row.items();
+                            if (!pair || pair->empty()) continue;
+                            const std::string lbl = (*pair)[0].to_string();
+                            const int paint = pair->size() > 1 ? int(script::value_int((*pair)[1])) : 0;
+                            if (lbl.empty() || model_counts[lbl] >= 2) continue;
+                            model_counts[lbl]++;
+                            out.push_back({lbl, paint});
+                        }
+                    }
+                } catch (...) {
+                    // Fallback to drawn pool only if script lookup fails.
+                }
+            }
+            // Pair up to 2 units per model with alternate paint if still short; otherwise auto-cap grid size.
+            if (int(out.size()) < count && !out.empty()) {
+                const size_t base = out.size();
+                for (size_t i = 0; i < base && int(out.size()) < count; ++i) {
+                    const PickedCar& src = out[i];
+                    if (model_counts[src.label] >= 2) continue;
+                    const int paints = int(cars_->paints(src.label).size());
+                    const int alt_paint = paints > 1 ? (src.paint + 1) % paints : src.paint;
+                    model_counts[src.label]++;
+                    out.push_back({src.label, alt_paint});
+                }
+            }
+            if (!out.empty()) custom_.opponents = std::move(out);
         } catch (const std::exception& e) {
             error_ = std::string("Arcade's draw failed: ") + e.what();
             LOG_WARN("Quick race: %s", error_.c_str());
