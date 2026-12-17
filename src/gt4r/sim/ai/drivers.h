@@ -61,6 +61,9 @@ struct Params {
     gt3r::sim::exact::Aids aids;                      // +0x24 .. the driving aids (rules::driver_block)
 };
 
+// Optional AI mode: Original preserves exact PS2 behavior and floating-point ordering.
+enum class AiMode : u8 { Original = 0, Enhanced = 1 };
+
 // The race's own settings for its computer drivers.
 struct Pace {
     // The event's percents per driveline class (RACE row: throttle, braking, arcs' speeds; 0: 100).
@@ -92,6 +95,10 @@ struct Pace {
     bool strip = false;
     // The course's start code's fourth digit (K +0xCBE9, 0x463AE0): not 0, no long look ahead off a standing start.
     u8 start_look = 0;
+    // Enhanced AI options (default Original keeps PS2 parity untouched).
+    AiMode ai_mode = AiMode::Original;
+    float ai_aggression = 0.5f;       // [0..1]: scales braking aggressiveness in Enhanced mode
+    float ai_rubberband_scale = 1.0f; // [0..1]: 0 disables rubber-banding and EE 0.99999988 drift in Enhanced mode
 };
 
 // What a driver did, for checks and tools.
@@ -466,6 +473,7 @@ private:
     Pace pace_;
     std::vector<ValuePtr<Driver>> drivers_; // by car index (null: not driven)
     std::vector<int> ranks_;
+    std::vector<size_t> order_; // pre-allocated scratch buffer for Enhanced rubber_band()
     u64 steps_ = 0;
     std::vector<std::array<bool, 2>> marks_; // per car: on the pit lane, a tire out
     bool first_step_ = true;

@@ -84,6 +84,9 @@ struct Field::Driver {
     int kind = 0;           // F+0x467: the driver's kind (0 racing)
     ex::Driver ai;          // Prologue's driver record (the fields above follow it)
     bool event_done = false; // (the event's percents on a pad's car its driver took over)
+    // Enhanced AI Milestone 1 state (unused when Pace::ai_mode == AiMode::Original).
+    float enhanced_brake_ratio = 0.0f;
+    float enhanced_target_v = 0.0f;
 };
 
 struct Field::PrologueDrivers {
@@ -194,6 +197,7 @@ void Field::init(const course::AiData& data, const Program& program, std::span<c
     if (prologue_ && session.wear_on()) prologue_->wear.max = kOne;
     drivers_.resize(n);
     ranks_.assign(n, 0);
+    order_.assign(n, 0);
     near_.assign(n, Near{});
     scale_.assign(n, kOne);
     // The band (0x365480): percents x 0.01, the start gaps in metres, the full gaps x 10 m, the overall percent (0: 100).
@@ -722,6 +726,8 @@ bool Field::request_line(Driver& d, int line, bool at_once) {
 // 0x463EA8: the point bookkeeping, the braking point, the status; the throttle's multiplier.
 F Field::braking(Driver& d) {
     d.status = 0;
+    d.enhanced_brake_ratio = 0.0f;
+    d.enhanced_target_v = 0.0f;
     if (d.line == CourseLines::kPitStop) return kOne;
     const ex::Car& c = session_->record(d.car);
     const std::vector<LinePoint>& pts = lines_.line(d.line);
@@ -805,6 +811,65 @@ F Field::braking(Driver& d) {
             d.status = 2;
             // A B-spec driver learns at each braking point by the car's speed (0x4684A8).
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 1, v);
+        }
+    }
+    // Enhanced AI Milestone 1: multi-segment curvature/braking lookahead (no heap allocation, no RNG advance).
+    if (pace_.ai_mode == AiMode::Enhanced && d.kind == 0 && d.state == 0 && d.line != CourseLines::kPitLane) {
+        constexpr int kLookaheadPts = 6;
+        constexpr float kMaxLookDist = 250.0f;
+        const float v_host = c.speed.host();
+        const float aggr = std::clamp(pace_.ai_aggression, 0.0f, 1.0f);
+        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr));
+        const LinePoint& first_pt = pts[size_t(bp)];
+        float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
+        float worst_excess = -1.0e9f;
+        float worst_dist = 0.0f, worst_to = 0.0f, worst_v = 0.0f;
+        int idx = bp;
+        for (int step = 0; step < kLookaheadPts && dist_along <= kMaxLookDist; ++step) {
+            const LinePoint& lp = pts[size_t(idx)];
+            if (lp.speed_adjust != -128 && lp.kind != 0) {
+                const float vp = corner_speed(d, idx).host();
+                if (vp < v_host) {
+                    const u8 surf = u8(lp.surface % 24);
+                    const TireView rf = tire_view(*session_, tables_.known, d.car, d.lay, d.lay_raw[0xC], surf);
+                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host();
+                    if (mu < 0.2f) mu = 0.2f;
+                    const float df = d.p.downforce.host();
+                    const float qh = 1.0f + df * v_host * v_host;
+                    const float ql = 1.0f + df * vp * vp;
+                    const float decel = std::max(2.0f, mu * 9.8f * 0.5f * (qh + ql));
+                    float coef = std::max(c.p.brake_coef.host(), 1.0f / (2.0f * decel));
+                    coef *= std::max(0.5f, 1.0f - std::sin(lp.slope));
+                    const float adj = std::max(0.1f, 1.0f + float(lp.brake_adjust) * 0.01f);
+                    float needed = (v_host + vp) * (v_host - vp) * coef * adj;
+                    if (kb_host > 1.0f) needed /= kb_host;
+                    if (!pace_.solo && (d.control == 1 || d.control == 2)) {
+                        needed += float(near_[d.car].chain);
+                    }
+                    const float excess = needed - dist_along;
+                    if (excess > worst_excess) {
+                        worst_excess = excess;
+                        worst_dist = needed;
+                        worst_to = dist_along;
+                        worst_v = vp;
+                    }
+                }
+            }
+            dist_along += std::max(0.0f, lp.length);
+            idx = (idx + 1) % count;
+        }
+        if (worst_excess >= 0.0f) {
+            d.mode = d.mode ? 4 : 3;
+            d.status = 2;
+            if (worst_dist > d.brake_dist) {
+                d.brake_dist = worst_dist;
+                d.brake_to = worst_to;
+            }
+            d.enhanced_target_v = worst_v;
+            const float denom = std::max(worst_to * 0.25f, 8.0f);
+            d.enhanced_brake_ratio = std::clamp(0.25f + 0.75f * (worst_excess / denom), 0.25f, 1.0f);
+        } else if (worst_excess > -25.0f && d.status == 0) {
+            d.status = 1;
         }
     }
     // The event's throttle share as a share of the full-throttle torque.
@@ -1778,6 +1843,11 @@ void Field::decide(Driver& d) {
         }
         if (!(d.arc_ticks < 6001)) d.arc_ticks = 6000;
         d.throttle = d.throttle * scale;
+        if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_brake_ratio > 0.0f && d.status == 2 && d.kind == 0 && d.state == 0) {
+            const float cur_b = d.brake.host();
+            if (d.enhanced_brake_ratio > cur_b) d.brake = F(d.enhanced_brake_ratio);
+            if (d.enhanced_brake_ratio > 0.1f) d.throttle = F();
+        }
         int rank = ranks_[d.car];
         session_->rank(d.car, rank);
         if (5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);
@@ -1823,7 +1893,63 @@ void Field::decide(Driver& d) {
 void Field::rubber_band() {
     const Cars& cars = *session_;
     const size_t n = cars.size();
-    if (!band_.on || n == 0) return;
+    if (n == 0) return;
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        const float rb = std::clamp(pace_.ai_rubberband_scale, 0.0f, 1.0f);
+        if (rb <= 0.0f) {
+            for (size_t i = 0; i < n; ++i) scale_[i] = kOne;
+            return;
+        }
+        if (!band_.on) return;
+        if (order_.size() < n) order_.resize(n);
+        for (size_t i = 0; i < n; ++i) order_[size_t(std::clamp(ranks_[i], 1, int(n))) - 1] = i;
+        size_t ref = n;
+        for (size_t pos = 0; pos < n && ref == n; ++pos)
+            if (!drivers_[order_[pos]] || drivers_[order_[pos]]->control != 2) ref = order_[pos];
+        if (ref == n) ref = 0;
+        const F lap(lines_.lap()), one = kOne, rb_f(rb);
+        const F eff_fast = band_.fast * rb_f, eff_slow = band_.slow * rb_f;
+        auto scale_enh = [&](size_t r, size_t car, F prev) {
+            F s = one;
+            if (!cars.finished(car)) {
+                int laps = cars.state(r).lap - cars.state(car).lap;
+                F gap = course_s(r) - course_s(car);
+                if (laps > 0) {
+                    if (gap < F()) --laps, gap = gap + lap;
+                } else if (laps < 0 && F() < gap) ++laps, gap = gap - lap;
+                if (laps > 0 || (laps == 0 && F() < gap)) {
+                    if (eff_fast != F() && !(session_->record(car).x535 & 0x10)) {
+                        if (laps > 0 || band_.fast_full <= gap) s = eff_fast + one;
+                        else if (band_.fast_start < gap) s = eff_fast * ((gap - band_.fast_start) / (band_.fast_full - band_.fast_start)) + one;
+                    }
+                } else if (eff_slow != F()) {
+                    const F g = -gap;
+                    if (-laps > 0 || band_.slow_full <= g) s = one - eff_slow;
+                    else if (band_.slow_start < g) s = one - eff_slow * ((g - band_.slow_start) / (band_.slow_full - band_.slow_start));
+                }
+            }
+            s = s * prev;
+            if (F::raw(0x3FA66666) < s) s = F::raw(0x3FA66666);
+            scale_[car] = rb < 1.0f ? s : (s * band_.global);
+            return s;
+        };
+        const int r = std::clamp(ranks_[ref], 1, int(n));
+        if (band_.mode == 1) {
+            for (size_t i = 0; i < n; ++i)
+                if (i != ref) scale_enh(ref, i, one);
+        } else if (band_.mode == 2) {
+            for (int i = 0; i < r - 1; ++i) scale_enh(order_[size_t(i + 1)], order_[size_t(i)], one);
+            for (int i = r; i < int(n); ++i) scale_enh(order_[size_t(i - 1)], order_[size_t(i)], one);
+        } else if (band_.mode == 0) {
+            const int j = r - 1;
+            F s = one;
+            for (int i = j; i > 0; --i) s = scale_enh(order_[size_t(i)], order_[size_t(i - 1)], s);
+            s = one;
+            for (int i = j; i < int(n) - 1; ++i) s = scale_enh(order_[size_t(i)], order_[size_t(i + 1)], s);
+        }
+        return;
+    }
+    if (!band_.on) return;
     std::vector<size_t> order(n);
     for (size_t i = 0; i < n; ++i) order[size_t(std::clamp(ranks_[i], 1, int(n))) - 1] = i;
     size_t ref = n;
