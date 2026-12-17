@@ -5,6 +5,7 @@
 #include "gt4r/menu/game_internal.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace gt4r::menu::opponents {
 
@@ -144,7 +145,7 @@ void dirt_places(std::vector<int>& places, const std::vector<Candidate>& list, i
 }
 
 std::vector<Pick> pick(const PickInput& in, ProgramRandom& random) {
-    const int count = in.count < 6 ? in.count : 5;
+    const int count = std::clamp(in.count, 0, 31);
     const int player = match_category(in.player_category);
     // The list's cars of an allowed category (a car the database lacks keeps the category last read).
     std::vector<Candidate> list;
@@ -188,9 +189,35 @@ std::vector<Pick> pick(const PickInput& in, ProgramRandom& random) {
         places[j] = v;
     }
     std::vector<Pick> out;
+    if (count <= 5) {
+        for (size_t i = 0; i < places.size(); ++i) {
+            if (places[i] < 0) continue;
+            out.push_back({list[size_t(places[i])].label, paints[i]});
+        }
+        return out;
+    }
+    // Expanded grid (>5 opponents):
+    // 1. Prioritize unique car models first (deduplicating any dirt_places collisions).
+    std::unordered_map<std::string, int> model_counts;
     for (size_t i = 0; i < places.size(); ++i) {
         if (places[i] < 0) continue;
-        out.push_back({list[size_t(places[i])].label, paints[i]});
+        const std::string& car = list[size_t(places[i])].label;
+        if (model_counts[car] > 0) continue;
+        model_counts[car] = 1;
+        out.push_back({car, paints[i]});
+    }
+    // 2. If unique pool in this class/window is smaller than count, allow at most 2 units per model
+    //    (like real-world 2-car factory teams), preferring a second paint when available.
+    if (!out.empty() && int(out.size()) < count) {
+        const size_t base = out.size();
+        for (size_t i = 0; i < base && int(out.size()) < count; ++i) {
+            const Pick src = out[i];
+            if (model_counts[src.car] >= 2) continue;
+            const int colors = in.paints ? in.paints(src.car) : 0;
+            const int paint = colors > 1 ? (src.paint + 1) % colors : src.paint;
+            model_counts[src.car]++;
+            out.push_back({src.car, paint});
+        }
     }
     return out;
 }
