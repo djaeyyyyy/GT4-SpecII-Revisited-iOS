@@ -1354,7 +1354,7 @@ void Field::contact(size_t a, size_t b, F gap, F rate) {
     int follow = -1;
     if (large_grid) {
         // Per-car deterministic aggressiveness factor (no RNG: replay-safe).
-        const int trait = int((u32(d.car) * 2654435761u) >> 28) & 15; // 0..15
+        const int trait = int((u32(a) * 2654435761u) >> 28) & 15; // 0..15
         const float aggr = float(trait - 7) * 0.18f; // ~ -1.26 .. +1.44
         const bool closing_soon = k::zero < rate && (gap < F(14.0f - aggr) || gap / rate < F(2.2f - aggr * 0.18f));
         if (z.follow != int(b) && closing_soon) cand = k::two, follow = int(b);
