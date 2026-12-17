@@ -2150,7 +2150,8 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
                 return int(d->spec(label).paints.size()) - (r.size() > 0x12 && (r[0x12] & 2) ? 1 : 0);
             };
             std::vector<Value> out;
-            for (const opponents::Pick& p : opponents::pick(in, np->random)) out.push_back(Value::array({text(p.car), number(p.paint)}));
+            const std::vector<opponents::Pick> picks = opponents::pick(in, np->random);
+            for (const opponents::Pick& p : picks) out.push_back(Value::array({text(p.car), number(p.paint)}));
             return Value::array(std::move(out));
         });
     }

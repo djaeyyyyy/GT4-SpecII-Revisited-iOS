@@ -64,7 +64,10 @@ StartTables start_tables(const Program& program) {
     return t;
 }
 
-int rolling_start_distance(int offset, int spacing, int count, int place) { return offset + (count - place - 1) * spacing; }
+int rolling_start_distance(int offset, int spacing, int count, int place) {
+    if (count > 6 && spacing > 12) spacing = 12;
+    return offset + (count - place - 1) * spacing;
+}
 
 void moving_start(ex::Car& c, DriveExtra& x, F v, bool computer) {
     const DrivelineBlock& d = x.d;

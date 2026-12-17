@@ -1347,17 +1347,34 @@ void Field::contact(size_t a, size_t b, F gap, F rate) {
         else take = !(k::zero < z.threat_rate) && gap < z.threat_gap;
         if (take) z.threat = int(b), z.threat_gap = gap, z.threat_rate = rate;
     }
-    if (z.follow == int(b) && F::raw(0x40C00000) < gap) z.follow = -1;
+    const bool large_grid = near_.size() > 6;
+    const F release_gap = large_grid ? F(16.0f) : F::raw(0x40C00000);
+    if (z.follow == int(b) && release_gap < gap) z.follow = -1;
     F cand;
     int follow = -1;
-    if (z.follow != int(b) && k::zero < rate && gap < k::five) cand = k::two, follow = int(b);
-    else if (k::kmh20 < rate) cand = k::one;
-    else if (F::raw(0x3CE38E37) < rate) {
-        if (gap / rate < k::five) cand = k::half;
-    }
-    if (cand == k::zero) {
-        if (gap < k::half) cand = F::raw(0x3D4CCCCC);
-        else if (gap < F::raw(0x40800000)) cand = F::raw(0x3DCCCCCC);
+    if (large_grid) {
+        // Per-car deterministic aggressiveness factor (no RNG: replay-safe).
+        const int trait = int((u32(a) * 2654435761u) >> 28) & 15; // 0..15
+        const float aggr = float(trait - 7) * 0.18f; // ~ -1.26 .. +1.44
+        const bool closing_soon = k::zero < rate && (gap < F(14.0f - aggr) || gap / rate < F(2.2f - aggr * 0.18f));
+        if (z.follow != int(b) && closing_soon) cand = k::two, follow = int(b);
+        else if (z.follow != int(b) && gap < F(6.0f - aggr * 0.5f)) cand = k::two, follow = int(b);
+        else if (k::kmh20 < rate && gap < F(28.0f)) cand = k::one;
+        else if (F::raw(0x3CE38E37) < rate && gap / rate < k::five) cand = k::half;
+        if (cand == k::zero) {
+            if (gap < F(3.0f)) cand = F(0.35f);
+            else if (gap < F(8.0f)) cand = F(0.15f);
+        }
+    } else {
+        if (z.follow != int(b) && k::zero < rate && gap < k::five) cand = k::two, follow = int(b);
+        else if (k::kmh20 < rate) cand = k::one;
+        else if (F::raw(0x3CE38E37) < rate) {
+            if (gap / rate < k::five) cand = k::half;
+        }
+        if (cand == k::zero) {
+            if (gap < k::half) cand = F::raw(0x3D4CCCCC);
+            else if (gap < F::raw(0x40800000)) cand = F::raw(0x3DCCCCCC);
+        }
     }
     if (z.contact < cand) {
         if (follow != -1) z.follow = follow, cand = k::one;
@@ -1447,32 +1464,52 @@ void Field::traffic(Driver& d) {
         }
         lanes = 0;
     }
+    const bool large_grid = near_.size() > 6;
     if (d.status == 1 || d.status == 2 || d.status == 5) lanes = 0;
     else if ((d.status == 3 || d.status == 4) && (d.line == 1 || d.line == 2) && !tables_.japan) lanes = -1; // (not in SCPS-17001 v1.05's 0x462000)
+    // On expanded grids (>6 cars), hold racing line through heavy braking zones instead of dive-bombing.
+    if (large_grid && (d.mode == 3 || d.mode == 4)) lanes = 0;
     F cn = d.cooldown > 0 ? F() : z.contact;
     if (k::zero < d.blend) lanes = 0;
     if (d.control == 1 && !d.overtake && lanes == 1) lanes = -1;
     if (lanes > 0 && k::zero < cn) {
-        // The farthest line on each side: one beside, then the one beside that if there is one.
         int L = lines_.left(d.line), R = lines_.right(d.line);
-        if (const int l2 = lines_.left(L); l2 >= 0) L = l2;
-        if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
+        if (large_grid) {
+            // Step one lane at a time and only if the target side is completely clear.
+            const bool left_clear = z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            if (!left_clear) L = -1;
+            if (!right_clear) R = -1;
+        } else {
+            // The farthest line on each side: one beside, then the one beside that if there is one.
+            if (const int l2 = lines_.left(L); l2 >= 0) L = l2;
+            if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
+        }
         int pick = -1;
         if (d.next_kind == 1) pick = L >= 0 ? L : (R >= 0 && d.status != 4) ? R : -1;
         else if (d.next_kind == 2) pick = R >= 0 ? R : (L >= 0 && d.status != 3) ? L : -1;
-        else pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        else if (large_grid) {
+            // Alternate neutral overtake side per car & lap phase so packs don't dive the same way in lockstep.
+            const bool prefer_right = ((d.car + (int(d.s * 0.02f) & 3) + (int(d.state) & 1)) & 1) != 0;
+            if (prefer_right) pick = (R >= 0 && d.status != 4) ? R : (L >= 0 && d.status != 3) ? L : -1;
+            else pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        } else {
+            pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        }
         if (pick >= 0) {
             request_line(d, pick, false);
-            d.cooldown = 180;
+            // Stagger lane-change cooldown per car so AI cars don't snap back together in unison.
+            d.cooldown = large_grid ? s16(130 + ((int(d.car) * 37 + int(d.s * 0.05f) * 19) % 95)) : s16(180);
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 2, session_->record(d.car).speed);
             cn = F();
         }
     }
     d.throttle = d.throttle * (k::one - cn);
     if (lanes == 0) return;
-    const int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
-                       gt3r::s8(z.zone[kLeft]);
-    if (around == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, false);
+    int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
+                 gt3r::s8(z.zone[kLeft]);
+    if (large_grid) around += gt3r::s8(z.zone[kRearLeft]) + gt3r::s8(z.zone[kRearRight]);
+    if (around == 0 && d.line != CourseLines::kMain && (!large_grid || d.cooldown == 0)) request_line(d, CourseLines::kMain, false);
 }
 
 // ---- the decision (0x465078) -------------------------------------------------------------------------------------
@@ -1589,8 +1626,19 @@ void Field::decide(Driver& d) {
             const F nx = cur - step;
             d.offset = nx < o ? o : nx;
         }
-        ax = ax + d.offset * c.lat.x;
-        ay = ay + d.offset * c.lat.y;
+        // On expanded grids, add subtle deterministic per-car lateral line bias + gentle phase wave
+        // so cars spread naturally across the track instead of forming a single robotic rail.
+        if (near_.size() > 6 && (d.mode == 0 || d.mode == 1 || d.mode == 2)) {
+            const float car_bias = float(((int(d.car) * 5 + 3) % 11) - 5) * 0.14f; // -0.70 .. +0.70 m
+            const float phase = d.s * 0.008f + float(d.car) * 1.13f + float(d.next) * 0.17f;
+            const float wave = std::sin(phase) * 0.35f;
+            const float varied = d.offset.host() + car_bias + wave;
+            ax = ax + F(varied) * c.lat.x;
+            ay = ay + F(varied) * c.lat.y;
+        } else {
+            ax = ax + d.offset * c.lat.x;
+            ay = ay + d.offset * c.lat.y;
+        }
     }
     d.aim_x = c.pos.x + ax, d.aim_y = c.pos.y + ay;
     if (d.control == 0 && (d.kind == 0 || c.hold != 0)) return;
