@@ -250,8 +250,9 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
         // a rolling start's on the road's middle at its distance along the course (❓ the program's on the course's
         // driving line there, 0x34C5E0 through the line object 0x46ADE8: the session has no line). The start's kind
         // (the conductor's virtual +0xF0): 0 the grid, 1 a rolling start at or past the line, 2 before it.
+        const size_t native_count = std::min<size_t>(places.size(), 6);
         const int want = e.grid_place >= 0 ? e.grid_place : int(i);
-        course::Runway::Place at = places[size_t(want) % places.size()];
+        course::Runway::Place at = places[size_t(want) % native_count];
         int kind = e.grid_kind;
         if (e.place) {
             at = *e.place; // (the section's own start place: a plain grid start)
@@ -267,14 +268,138 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
             at.pos = point, at.heading = std::atan2(dir.x, dir.z);
             GroundHit h;
             if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
-        } else if (gt4_rules_ && size_t(want) < road_->grid.size()) {
+        } else if (gt4_rules_ && size_t(want) < std::min<size_t>(road_->grid.size(), 6)) {
             at = road_->grid[size_t(want)]; // (the place as the road has it: the set-up's query finds the road from 5 m above)
-        } else if (size_t(want) >= places.size()) {
-            at = places[0];
-            const float back = 8.0f * float(want);
-            at.pos.x -= std::sin(at.heading) * back, at.pos.z -= std::cos(at.heading) * back;
-            GroundHit h;
-            if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
+        } else if (size_t(want) >= native_count) {
+            // Generate P7..P32 behind the native 6-car grid by averaging the full native P1..P6
+            // spacing, stagger, and lane offset so rows stay locked to painted grid boxes all the way to P32.
+            const course::Runway::Place& tail = places[native_count - 1];
+            float last_v = 0.0f;
+            if (road_->length > 0.0f && ground_->distance_along(tail.pos, last_v)) {
+                const int extra = want - int(native_count);
+                const Vec3 anchor_dir = {std::sin(tail.heading), 0.0f, std::cos(tail.heading)};
+                const Vec3 anchor_right = {anchor_dir.z, 0.0f, -anchor_dir.x};
+                const auto wrap_v = [&](float v) {
+                    v = std::fmod(v, road_->length);
+                    if (v < 0.0f) v += road_->length;
+                    return v;
+                };
+                // Average same-column row spacing across ALL native pairs (P1->P3, P2->P4, P3->P5, P4->P6).
+                float step_sum = 0.0f;
+                int step_n = 0;
+                for (size_t k = 2; k < native_count; ++k) {
+                    const Vec3& front = places[k - 2].pos;
+                    const Vec3& back = places[k].pos;
+                    const float dx = front.x - back.x, dz = front.z - back.z;
+                    const float d = std::sqrt(dx * dx + dz * dz);
+                    if (d >= 6.0f && d <= 50.0f) step_sum += d, ++step_n;
+                }
+                float row_step = step_n > 0 ? (step_sum / float(step_n)) : 16.0f;
+                if (step_n == 0 && native_count >= 2) {
+                    const float dx = places[native_count - 2].pos.x - tail.pos.x;
+                    const float dz = places[native_count - 2].pos.z - tail.pos.z;
+                    const float d = std::sqrt(dx * dx + dz * dz) * 2.0f;
+                    if (d >= 8.0f && d <= 50.0f) row_step = d;
+                }
+                // Preserve full painted-box spacing up to 34 m so P17..P32 never drift ahead of the boxes.
+                row_step = std::clamp(row_step, 10.0f, 34.0f);
+
+                // Average lateral half-separation and stagger across all native even/odd pairs.
+                float lat_sum = 0.0f, stag_sum = 0.0f;
+                int pair_n = 0;
+                float even_side = -1.0f;
+                bool native_zigzag = false;
+                for (size_t k = 1; k < native_count; k += 2) {
+                    const Vec3& p_even = places[k - 1].pos;
+                    const Vec3& p_odd = places[k].pos;
+                    const float dvx = p_even.x - p_odd.x;
+                    const float dvz = p_even.z - p_odd.z;
+                    const float lat_sep = dvx * anchor_right.x + dvz * anchor_right.z;
+                    const float long_sep = dvx * anchor_dir.x + dvz * anchor_dir.z;
+                    if (std::fabs(lat_sep) >= 1.5f) {
+                        native_zigzag = true;
+                        even_side = (lat_sep >= 0.0f) ? 1.0f : -1.0f;
+                        lat_sum += std::fabs(lat_sep) * 0.5f;
+                        if (long_sep >= 2.0f && long_sep <= row_step * 0.90f) stag_sum += long_sep;
+                        ++pair_n;
+                    }
+                }
+                const float native_half_lat = pair_n > 0 ? std::clamp(lat_sum / float(pair_n), 1.5f, 3.8f) : 2.0f;
+                const float stagger = pair_n > 0 && stag_sum > 0.0f ? (stag_sum / float(pair_n)) : (row_step * 0.5f);
+
+                const Vec3 native_mid = native_count >= 2
+                    ? Vec3{(places[native_count - 2].pos.x + tail.pos.x) * 0.5f, tail.pos.y, (places[native_count - 2].pos.z + tail.pos.z) * 0.5f}
+                    : tail.pos;
+                float road_width = 0.0f;
+                Vec3 init_road;
+                Vec3 anchor_pos = native_mid;
+                float grid_lat_bias = 0.0f;
+                const bool have_road = ground_->road_middle(last_v, start.material, native_mid, init_road, &road_width);
+                if (have_road) {
+                    grid_lat_bias = (native_mid.x - init_road.x) * anchor_right.x + (native_mid.z - init_road.z) * anchor_right.z;
+                    grid_lat_bias = std::clamp(grid_lat_bias, -3.5f, 3.5f);
+                    anchor_pos = init_road;
+                }
+                const bool two_by_two = native_zigzag || (have_road && road_width >= 7.5f);
+                const float back_dist = two_by_two
+                    ? std::max(3.5f, row_step * float(extra / 2 + 1) - (extra % 2 == 0 ? stagger : 0.0f))
+                    : 10.0f * float(extra + 1);
+                // Finer 3 m sub-steps prevent lateral drift on curved start straights back to P17..P32.
+                const int walk_steps = std::max(1, int(std::ceil(back_dist / 3.0f)));
+                const float ds = back_dist / float(walk_steps);
+                Vec3 cur_pos = anchor_pos;
+                Vec3 cur_dir = anchor_dir;
+                float width = road_width;
+                for (int s_idx = 1; s_idx <= walk_steps; ++s_idx) {
+                    const float sv = wrap_v(last_v - ds * float(s_idx));
+                    Vec3 smid, sdir, sroad;
+                    ground_->middle_at(sv, smid, sdir);
+                    const float dl = std::sqrt(sdir.x * sdir.x + sdir.z * sdir.z);
+                    if (dl > 1e-4f) cur_dir = {sdir.x / dl, 0.0f, sdir.z / dl};
+                    const Vec3 guess = {cur_pos.x - cur_dir.x * ds, cur_pos.y, cur_pos.z - cur_dir.z * ds};
+                    float sw = width;
+                    if (ground_->road_middle(sv, start.material, guess, sroad, &sw)) {
+                        cur_pos = sroad;
+                        width = sw;
+                    } else {
+                        cur_pos = guess;
+                    }
+                }
+                const float fx = cur_dir.x, fz = cur_dir.z;
+                const float rx = fz, rz = -fx;
+                at.pos = cur_pos;
+                at.heading = std::atan2(fx, fz);
+                if (two_by_two) {
+                    const float side = (extra % 2 == 0) ? even_side : -even_side;
+                    float lat_mag = native_half_lat;
+                    // Taper pit-exit apron lateral bias smoothly if the road narrows behind the start line.
+                    float bias_scale = 1.0f;
+                    if (road_width > 5.0f && width > 5.0f && width < road_width - 1.0f) {
+                        bias_scale = std::clamp((width - 5.0f) / std::max(1.0f, road_width - 5.0f), 0.0f, 1.0f);
+                    }
+                    if (width > 5.0f) {
+                        const float safe_lat = std::max(1.4f, width * 0.5f - 1.3f);
+                        lat_mag = std::min(lat_mag, safe_lat);
+                    }
+                    const float lat = grid_lat_bias * bias_scale + lat_mag * side;
+                    at.pos.x += rx * lat;
+                    at.pos.z += rz * lat;
+                }
+                RoadGround::WallHit wh;
+                if (ground_->nearest_wall(at.pos, 1.5f, wh)) {
+                    const float push = 1.5f - wh.distance;
+                    at.pos.x += wh.normal.x * push;
+                    at.pos.z += wh.normal.z * push;
+                }
+                GroundHit h;
+                if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
+            } else {
+                at = places[0];
+                const float back = 8.0f * float(want);
+                at.pos.x -= std::sin(at.heading) * back, at.pos.z -= std::cos(at.heading) * back;
+                GroundHit h;
+                if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
+            }
         }
         if (prologue_ && kind == 0 && !e.place && !road_->grid.empty()) at.heading = road_->grid[0].heading; // (0x3B6D5C: every car the first place's)
         if (e.line_start) at.pos = {e.line_start->x.host(), e.line_start->z.host(), -e.line_start->y.host()}, at.heading = (e.line_start->heading - kPi).host();
