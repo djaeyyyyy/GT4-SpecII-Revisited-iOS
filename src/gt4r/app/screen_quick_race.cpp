@@ -120,6 +120,9 @@ struct CustomRace {
     std::string course;
     int laps = 2, place = -1; // the player's start place (0 the front; -1 the back)
     bool tire_wear = false;   // optional tire wear & AI pit stops in Custom Race
+    bool ai_enhanced = false; // false = Original (PS2 exact), true = Enhanced
+    int ai_rubberband = 2;    // 0 = Off, 1 = 50%, 2 = Full (Enhanced mode)
+    bool ai_dnf = false;      // optional rare mechanical DNF (Enhanced mode)
     PickedCar car;
     std::vector<PickedCar> opponents;
 
@@ -136,6 +139,9 @@ struct CustomRace {
         if (const std::string v = get("laps"); !v.empty()) laps = std::clamp(std::atoi(v.c_str()), 1, kMaxLaps);
         if (const std::string v = get("place"); !v.empty()) place = std::atoi(v.c_str());
         if (const std::string v = get("tire_wear"); !v.empty()) tire_wear = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("ai_enhanced"); !v.empty()) ai_enhanced = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("ai_rubberband"); !v.empty()) ai_rubberband = std::clamp(std::atoi(v.c_str()), 0, 2);
+        if (const std::string v = get("ai_dnf"); !v.empty()) ai_dnf = std::atoi(v.c_str()) != 0;
         car = parse(get("car"));
         opponents.clear();
         const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, gt3r::net::kMaxRaceCars - 1);
@@ -143,7 +149,9 @@ struct CustomRace {
     }
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
         cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));
-        cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0"), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
+        cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0");
+        cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
+        cfg.set(section, "ai_dnf", ai_dnf ? "1" : "0"), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
         cfg.set(section, "opponents", std::to_string(opponents.size()));
         for (size_t k = 0; k < opponents.size(); ++k) cfg.set(section, "opponent" + std::to_string(k + 1), opponents[k].label + ":" + std::to_string(opponents[k].paint));
     }
@@ -475,7 +483,6 @@ private:
             r.choice("Color", names, size_t(std::clamp(car_.paint, 0, int(names.size()) - 1)), [this](size_t i) { car_.paint = int(i), keep(); });
         }
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
-        r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
         if (e.kind == Kind::Arcade && prologue_) {
             r.choice("Difficulty", {"1", "2", "3"}, size_t(std::clamp(level_, 0, 2)), [this](size_t i) { level_ = int(i), keep(); });
             std::vector<std::string> laps{"The race's"};
@@ -677,6 +684,10 @@ private:
             go_ = [this] { pick(-1); };
         });
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
+        r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
+        r.choice("AI mode", {"Original", "Enhanced"}, custom_.ai_enhanced ? 1 : 0, [this](size_t i) { custom_.ai_enhanced = i == 1, keep_custom(); });
+        r.choice("AI rubber-band", {"Off", "50%", "Full"}, size_t(std::clamp(custom_.ai_rubberband, 0, 2)), [this](size_t i) { custom_.ai_rubberband = int(i), keep_custom(); });
+        r.choice("AI mechanical DNF", {"Off", "On"}, custom_.ai_dnf ? 1 : 0, [this](size_t i) { custom_.ai_dnf = i == 1, keep_custom(); });
         const int most = field_size(custom_.course) - 1;
         if (most <= 0) {
             r.info("Opponents", "none on this course");
@@ -817,6 +828,9 @@ private:
             custom_.place = std::min(custom_.place, n);
             s.grid_slots = custom_.grid_slots();
             s.tire_wear = custom_.tire_wear ? 1 : 0;
+            s.ai_mode = custom_.ai_enhanced ? 1 : 0;
+            s.ai_rubberband = custom_.ai_rubberband == 0 ? 0.0f : custom_.ai_rubberband == 1 ? 0.5f : 1.0f;
+            s.ai_dnf = custom_.ai_dnf ? 1 : 0;
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
             std::unique_ptr<Screen> race = make_race_screen(app, s);
             race_menus_ = std::move(rt);

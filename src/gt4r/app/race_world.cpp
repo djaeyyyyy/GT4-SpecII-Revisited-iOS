@@ -1876,7 +1876,17 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
                 amount = std::max(0.0f, ws.slip - 0.6f) * 1.25f;
                 if (surface != 0) amount = std::max(amount, std::min(0.25f, speed / 120.0f) * (w >= 2 ? 1.0f : 0.5f));
             }
-            m.smoke.emit(contact, surface, amount, light, (w & 1) != 0);
+            if (effect_settings_.use_thick_original_spray() && amount > 0.0f) {
+                // Lightweight Original+ smoke: thicker emission + 1 slight lateral puff, zero volumetric shader cost.
+                const float boosted = std::min(1.8f, amount * 1.65f);
+                m.smoke.emit(contact, surface, boosted, light, (w & 1) != 0);
+                if (amount > 0.12f) {
+                    const RVec side_off = cright * ((w & 1) != 0 ? 0.14f : -0.14f);
+                    m.smoke.emit(contact + side_off, surface, boosted * 0.85f, light, (w & 1) == 0);
+                }
+            } else {
+                m.smoke.emit(contact, surface, amount, light, (w & 1) != 0);
+            }
             if (want_vol_spray) {
                 const float cs = std::cos(ws.steer), sn = std::sin(ws.steer);
                 const RVec wfwd = cfwd * cs + cright * sn;

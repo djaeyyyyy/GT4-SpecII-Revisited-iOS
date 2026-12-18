@@ -356,10 +356,10 @@ private:
             ls.enabled = cinema_ok;
             if (!note.empty()) ls.tag = note;
             config_row(app, "Tire spray & dust", "video", "tire_spray",
-                       {{"original", "Original"}, {"volumetric", "Volumetric"}}, "original");
+                       {{"original", "Original"}, {"original_plus", "Original+ (Thick)"}, {"volumetric", "Volumetric"}}, "original");
             PageRow& ts = rows_.rows.back();
-            ts.enabled = cinema_ok;
-            if (!note.empty()) ts.tag = note;
+            ts.enabled = true;
+            if (!note.empty()) ts.tag = "Volumetric: " + note;
         }
         rows_.choice("Loading pages", {"Quick", "Original"}, !v.quick_loading, [set](size_t i) { set([&](auto& n) { n.quick_loading = i == 0; }); });
 
