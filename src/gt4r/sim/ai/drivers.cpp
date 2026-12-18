@@ -84,9 +84,11 @@ struct Field::Driver {
     int kind = 0;           // F+0x467: the driver's kind (0 racing)
     ex::Driver ai;          // Prologue's driver record (the fields above follow it)
     bool event_done = false; // (the event's percents on a pad's car its driver took over)
-    // Enhanced AI Milestone 1 state (unused when Pace::ai_mode == AiMode::Original).
+    // Enhanced AI state (unused when Pace::ai_mode == AiMode::Original).
     float enhanced_brake_ratio = 0.0f;
     float enhanced_target_v = 0.0f;
+    s16 enhanced_lane_hold = 0; // hysteresis ticks before returning to kMain
+    int enhanced_pass_car = -1; // car currently being overtaken
 };
 
 struct Field::PrologueDrivers {
@@ -1502,6 +1504,10 @@ void Field::proximity() {
 void Field::traffic(Driver& d) {
     Near& z = near_[d.car];
     if (d.cooldown > 0) d.cooldown = s16(u16(d.cooldown) - 1);
+    if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_lane_hold > 0) {
+        --d.enhanced_lane_hold;
+        if (d.enhanced_lane_hold == 0) d.enhanced_pass_car = -1;
+    }
     if (d.line == CourseLines::kPitStop) return;
     int lanes = 1;
     const ex::Car& c = session_->record(d.car);
@@ -1523,12 +1529,30 @@ void Field::traffic(Driver& d) {
         if (const int l2 = lines_.left(L); l2 >= 0) L = l2;
         if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
         int pick = -1;
-        if (d.next_kind == 1) pick = L >= 0 ? L : (R >= 0 && d.status != 4) ? R : -1;
-        else if (d.next_kind == 2) pick = R >= 0 ? R : (L >= 0 && d.status != 3) ? L : -1;
-        else pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        if (pace_.ai_mode == AiMode::Enhanced) {
+            // Milestone 2: verify target side is clear before committing to an overtake.
+            const bool left_clear = L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            const bool want_left = d.next_kind == 1 || (d.next_kind == 0 && d.status != 3);
+            if (want_left) {
+                if (left_clear && d.status != 3) pick = L;
+                else if (right_clear && d.status != 4) pick = R;
+            } else {
+                if (right_clear && d.status != 4) pick = R;
+                else if (left_clear && d.status != 3) pick = L;
+            }
+        } else {
+            if (d.next_kind == 1) pick = L >= 0 ? L : (R >= 0 && d.status != 4) ? R : -1;
+            else if (d.next_kind == 2) pick = R >= 0 ? R : (L >= 0 && d.status != 3) ? L : -1;
+            else pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        }
         if (pick >= 0) {
             request_line(d, pick, false);
             d.cooldown = 180;
+            if (pace_.ai_mode == AiMode::Enhanced) {
+                d.enhanced_lane_hold = 150; // ~2.5 s hysteresis at 60 Hz
+                d.enhanced_pass_car = z.follow;
+            }
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 2, session_->record(d.car).speed);
             cn = F();
         }
@@ -1537,7 +1561,15 @@ void Field::traffic(Driver& d) {
     if (lanes == 0) return;
     const int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
                        gt3r::s8(z.zone[kLeft]);
-    if (around == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, false);
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        const int rear_sides = gt3r::s8(z.zone[kRearLeft]) + gt3r::s8(z.zone[kRearRight]);
+        if (around == 0 && rear_sides == 0 && d.enhanced_lane_hold == 0 && d.line != CourseLines::kMain) {
+            request_line(d, CourseLines::kMain, false);
+            d.enhanced_lane_hold = 60;
+        }
+    } else {
+        if (around == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, false);
+    }
 }
 
 // ---- the decision (0x465078) -------------------------------------------------------------------------------------
@@ -1642,7 +1674,13 @@ void Field::decide(Driver& d) {
             F lim;
             if (t.grip_hi <= a) lim = F();
             else if (t.grip_lo < a) lim = (t.grip_hi - a) / (t.grip_hi - t.grip_lo);
-            else lim = t.offset_limit;
+            else {
+                lim = t.offset_limit;
+                if (pace_.ai_mode == AiMode::Enhanced && (z.gap_left < k::two || z.gap_right < k::two)) {
+                    const F dyn_lim(std::max(t.offset_limit.host(), 1.25f));
+                    lim = dyn_lim;
+                }
+            }
             if (o < -lim) o = -lim;
             else if (lim < o) o = lim;
         }
