@@ -209,6 +209,7 @@ struct Setup {
     // (0x3EE9F8 / 0x3EE7C0: the entries keep their order, only their places change).
     std::vector<int> grid_slots;
     int tire_wear = -1;
+    int fuel_use = -1;
     int ai_mode = -1;
     float ai_rubberband = -1.0f;
     int ai_dnf = -1;
@@ -863,7 +864,11 @@ public:
         if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
         if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
         if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost;
-        else if (setup.tire_wear >= 0) ws.lan_wear = setup.tire_wear;
+        else if (setup.tire_wear >= 0) {
+            ws.lan_wear = setup.tire_wear;
+            ws.custom_wear_second = setup.tire_wear > 0;
+        }
+        if (!setup.online && setup.fuel_use >= 0) ws.fuel_use = setup.fuel_use;
         ws.bspec_book = setup.bspec_book, ws.bspec_course_marks = setup.bspec_course_marks, ws.bspec_course_known = setup.bspec_course_known;
         ws.bspec_info = setup.bspec_info;
         ws.event_row = setup.event_row;
@@ -4503,6 +4508,7 @@ public:
                 grid_q.race = field_race(app, q);
                 draw_grid(app, setup_, grid_q);
                 if (chosen->tire_wear >= 0) setup_.tire_wear = chosen->tire_wear;
+                if (chosen->fuel_use >= 0) setup_.fuel_use = chosen->fuel_use;
                 if (chosen->ai_mode >= 0) setup_.ai_mode = chosen->ai_mode;
                 if (chosen->ai_rubberband >= 0.0f) setup_.ai_rubberband = chosen->ai_rubberband;
                 if (chosen->ai_dnf >= 0) setup_.ai_dnf = chosen->ai_dnf;

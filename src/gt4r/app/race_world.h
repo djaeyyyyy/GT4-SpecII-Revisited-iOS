@@ -91,6 +91,8 @@ struct WorldSetup {
     // An online race's rules (a battle's conductor sets them in place of the event's: net/lan_rules.h): the tire damage (-1: no
     // such race) and the boost.
     int lan_wear = -1, lan_boost = 0;
+    bool custom_wear_second = false; // Custom Race: enable GT4 full tire temp/wear table (0x620B60) with lan_wear
+    int fuel_use = -1;               // -1 event default, 0 off, 1 on (Custom Race fuel burn & pit refueling)
     int laps = 0;       // the race's laps (the pit stops' last lap; 0 a run without an end)
     int players = 1;    // the first cars are players' (two in the two-player battle), the others the computer's
     bool split_screen = false; // the two-player battle on one screen (its convertibles keep their tops up: race::open_body)

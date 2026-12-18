@@ -663,7 +663,9 @@ void RaceWorld::build_simulation() {
                 // whose row's +0x14 is 0, a loose course and in a run alone, 0x3F7058 a training's and a mission's); a run
                 // without laps (practice, a free run) runs on the free-run conductor, whose rule block holds 0 there (the
                 // original's Practice state); an endurance race of a time limit has no laps and counts it.
-                entries[i].fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0) &&
+                const bool event_fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0);
+                const bool want_fuel = setup_.fuel_use >= 0 ? (setup_.fuel_use != 0) : event_fuel;
+                entries[i].fuel = want_fuel &&
                                   setup_.conductor == race::Conductor::Other &&
                                   !setup_.pace.solo && race::course_start(*app_.db(), setup_.course).fuel;
             }
@@ -709,7 +711,8 @@ void RaceWorld::build_simulation() {
                 u8 rule_block[0x80] = {};
                 const std::array<u8, 9> wear = net::lan_wear(program, setup_.lan_wear);
                 std::copy(wear.begin(), wear.end(), rule_block + 0x2C);
-                session_->set_wear_rules(rule_block, false, program);
+                const bool second_on = setup_.custom_wear_second && setup_.lan_wear > 0 && !session_->loose();
+                session_->set_wear_rules(rule_block, second_on, program);
                 net::lan_boost(program, setup_.lan_boost, setup_.pace);
             }
             // The computer drivers: every car but the player's (his too when he watches).
