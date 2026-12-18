@@ -127,6 +127,8 @@ struct CustomRace {
     int ai_rubberband = 2;    // 0 = Off, 1 = 50%, 2 = Full (Enhanced mode)
     bool ai_dnf = false;      // optional rare mechanical DNF (Enhanced mode)
     int grid_class = 0;       // 0 Matched, 1 Endurance, 2 JGTC, 3 Road Only, 4 Open
+    int weather = 0;          // 0 Original, 1 Clear, 2 Overcast, 3 Fog, 4 Light Rain, 5 Heavy Rain
+    int time_of_day = 0;      // 0 Original, 1 Morning, 2 Midday, 3 Sunset, 4 Night
     PickedCar car;
     std::vector<PickedCar> opponents;
 
@@ -149,6 +151,8 @@ struct CustomRace {
         if (const std::string v = get("ai_rubberband"); !v.empty()) ai_rubberband = std::clamp(std::atoi(v.c_str()), 0, 2);
         if (const std::string v = get("ai_dnf"); !v.empty()) ai_dnf = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("grid_class"); !v.empty()) grid_class = std::clamp(std::atoi(v.c_str()), 0, 4);
+        if (const std::string v = get("weather"); !v.empty()) weather = std::clamp(std::atoi(v.c_str()), 0, 5);
+        if (const std::string v = get("time_of_day"); !v.empty()) time_of_day = std::clamp(std::atoi(v.c_str()), 0, 4);
         car = parse(get("car"));
         opponents.clear();
         const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, gt3r::net::kMaxRaceCars - 1);
@@ -158,7 +162,7 @@ struct CustomRace {
         cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));
         cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0"), cfg.set(section, "fuel_use", fuel_use ? "1" : "0");
         cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_tier", std::to_string(std::clamp(ai_tier, 0, 4))), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
-        cfg.set(section, "ai_dnf", ai_dnf ? "1" : "0"), cfg.set(section, "grid_class", std::to_string(std::clamp(grid_class, 0, 4))), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
+        cfg.set(section, "ai_dnf", ai_dnf ? "1" : "0"), cfg.set(section, "grid_class", std::to_string(std::clamp(grid_class, 0, 4))), cfg.set(section, "weather", std::to_string(std::clamp(weather, 0, 5))), cfg.set(section, "time_of_day", std::to_string(std::clamp(time_of_day, 0, 4))), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
         cfg.set(section, "opponents", std::to_string(opponents.size()));
         for (size_t k = 0; k < opponents.size(); ++k) cfg.set(section, "opponent" + std::to_string(k + 1), opponents[k].label + ":" + std::to_string(opponents[k].paint));
     }
@@ -828,6 +832,10 @@ private:
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
         r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
         r.choice("Fuel use", {"Off", "On"}, custom_.fuel_use ? 1 : 0, [this](size_t i) { custom_.fuel_use = i == 1, keep_custom(); });
+        r.choice("Weather", {"Original", "Clear", "Overcast", "Fog", "Light Rain", "Heavy Rain"}, size_t(std::clamp(custom_.weather, 0, 5)),
+                 [this](size_t i) { custom_.weather = int(i), keep_custom(); });
+        r.choice("Time of day", {"Original", "Morning", "Midday", "Sunset", "Night"}, size_t(std::clamp(custom_.time_of_day, 0, 4)),
+                 [this](size_t i) { custom_.time_of_day = int(i), keep_custom(); });
         // AI mode, difficulty, rubber-band, and DNF are now configured globally in Settings > Gameplay.
         const int most = field_size(custom_.course) - 1;
         if (most <= 0) {
@@ -974,6 +982,8 @@ private:
             s.grid_slots = custom_.grid_slots();
             s.tire_wear = custom_.tire_wear ? 1 : 0;
             s.fuel_use = custom_.fuel_use ? 1 : 0;
+            s.weather = std::clamp(custom_.weather, 0, 5);
+            s.time_of_day = std::clamp(custom_.time_of_day, 0, 4);
             // Global AI settings come from Settings > Gameplay (config.ini [ai]).
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
             std::unique_ptr<Screen> race = make_race_screen(app, s);

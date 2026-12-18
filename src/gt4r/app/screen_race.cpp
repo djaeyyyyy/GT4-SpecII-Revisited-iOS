@@ -211,6 +211,8 @@ struct Setup {
     std::vector<int> grid_slots;
     int tire_wear = -1;
     int fuel_use = -1;
+    int weather = 0;
+    int time_of_day = 0;
     int ai_mode = -1;
     int ai_tier = -1;
     float ai_rubberband = -1.0f;
@@ -889,6 +891,11 @@ public:
             ws.custom_wear_second = setup.tire_wear > 0;
         }
         if (!setup.online && setup.fuel_use >= 0) ws.fuel_use = setup.fuel_use;
+        if (!setup.online) {
+            ws.weather = std::clamp(setup.weather, 0, 5);
+            ws.time_of_day = std::clamp(setup.time_of_day, 0, 4);
+            ws.pace.wet_grip = (ws.weather == 5) ? 0.78f : (ws.weather == 4) ? 0.88f : 1.0f;
+        }
         ws.bspec_book = setup.bspec_book, ws.bspec_course_marks = setup.bspec_course_marks, ws.bspec_course_known = setup.bspec_course_known;
         ws.bspec_info = setup.bspec_info;
         ws.event_row = setup.event_row;
@@ -3298,6 +3305,7 @@ public:
         }
         return r;
     }
+    bool is_interior_view() const { return mount_ == race::DriveCamera::kInterior; }
     // The camera editor's scene: the race held still, its own HUD and mirror drawn as they would be (no results).
     void set_editing(bool on) { editing_ = on; }
     // The followed car drawn rolled this far about its length (radians, + right side down), the camera with it.
@@ -4531,6 +4539,8 @@ public:
                 draw_grid(app, setup_, grid_q);
                 if (chosen->tire_wear >= 0) setup_.tire_wear = chosen->tire_wear;
                 if (chosen->fuel_use >= 0) setup_.fuel_use = chosen->fuel_use;
+                setup_.weather = std::clamp(chosen->weather, 0, 5);
+                setup_.time_of_day = std::clamp(chosen->time_of_day, 0, 4);
                 if (chosen->ai_mode >= 0) setup_.ai_mode = chosen->ai_mode;
                 if (chosen->ai_tier >= 0) setup_.ai_tier = chosen->ai_tier;
                 if (chosen->ai_rubberband >= 0.0f) setup_.ai_rubberband = chosen->ai_rubberband;
@@ -5386,6 +5396,32 @@ public:
                     hud_state_.caption_title = caption_title_, hud_state_.caption_artist = caption_artist_;
                 } else {
                     caption_for_.clear();
+                }
+                if ((setup_.weather == 4 || setup_.weather == 5) && !race_->is_interior_view()) {
+                    // Lightweight procedural rain streaks & lens/windshield droplets (kInCar + external views; kInterior excluded).
+                    const bool heavy = setup_.weather == 5;
+                    const float t = float(hud_state_.time);
+                    const int streaks = heavy ? 42 : 22;
+                    const int drops = heavy ? 18 : 9;
+                    const Color streak_col{210, 225, 245, u8(heavy ? 110 : 75)};
+                    const Color drop_col{220, 236, 255, u8(heavy ? 130 : 95)};
+                    for (int i = 0; i < streaks; ++i) {
+                        const float seed = float(i * 73 % 97) * 0.010309f;
+                        const float spd = heavy ? 1.55f : 1.10f;
+                        const float x = std::fmod(seed * 640.0f + float(i * 29) + t * 55.0f, 640.0f);
+                        const float y = std::fmod(seed * 360.0f + t * 360.0f * spd + float(i * 41), 360.0f);
+                        const float len = heavy ? 14.0f : 9.0f;
+                        ui.fill(x, y, 1.0f, len, streak_col);
+                    }
+                    for (int i = 0; i < drops; ++i) {
+                        const float h1 = float((i * 53 + 17) % 100) * 0.01f;
+                        const float h2 = float((i * 37 + 11) % 100) * 0.01f;
+                        const float phase = std::fmod(t * (heavy ? 0.35f : 0.22f) + h1, 1.0f);
+                        const float x = 24.0f + h2 * 592.0f;
+                        const float y = 18.0f + std::fmod(h1 * 320.0f + phase * 38.0f, 324.0f);
+                        const float r = (heavy && (i & 1)) ? 2.6f : 1.8f;
+                        ui.fill_circle(x, y, r, drop_col);
+                    }
                 }
                 hud_->draw(ui, hud_state_);
                 // The gap's car picture beside a section time (RaceCarIconDisplay 0x2D14, set by 0x3A1098): the other car's

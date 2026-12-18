@@ -376,7 +376,8 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
         wheel = race::mod_car_wheel(*app.db(), entry->label, wheel);
         // The car's lamp level (RaceBase::vf38 0x3882F8, through RaceCarModel::vf43): the course's night flag, but the pace car
         // (the program's name for it, 0x68D018) always lit: its glows and lit lenses in a daytime race too.
-        const int lamp_level = night_ || entry->label == kPaceCar ? 1 : 0;
+        const bool weather_lamps = (setup_.time_of_day == 3 || setup_.time_of_day == 4 || setup_.weather == 5);
+        const int lamp_level = night_ || weather_lamps || entry->label == kPaceCar ? 1 : 0;
         // A mod car's body (race/mod_car_body.h): stretched, or one of its own (the time of day's: night or day).
         std::shared_ptr<const race::ModCarBody> mod_body;
         if (std::optional<race::ModCarBody> b = race::mod_car_body(*app.db(), entry->label, false, night_ ? 2 : 0, e.paint))
@@ -711,6 +712,8 @@ void RaceWorld::build_simulation() {
                 u8 rule_block[0x80] = {};
                 const std::array<u8, 9> wear = net::lan_wear(program, setup_.lan_wear);
                 std::copy(wear.begin(), wear.end(), rule_block + 0x2C);
+                const float wet_grip = (setup_.weather == 5) ? 0.78f : (setup_.weather == 4) ? 0.88f : 1.0f;
+                session_->set_wet_grip_scale(wet_grip);
                 const bool second_on = setup_.custom_wear_second && setup_.lan_wear > 0 && !session_->loose();
                 session_->set_wear_rules(rule_block, second_on, program);
                 net::lan_boost(program, setup_.lan_boost, setup_.pace);
@@ -1871,6 +1874,8 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
                 surface = g->material, light = g->light;
                 if ((g->flags & 2) && surface == 0) surface = 12; // the wet road
             }
+            const bool rain_wet = (setup_.weather == 4 || setup_.weather == 5);
+            if (rain_wet && surface == 0) surface = 12; // rain turns dry asphalt into water spray
             ground_sum += contact.y;
             ++ground_cnt;
             const float speed = std::fabs(ws.spin_rate) * radius;
@@ -1879,13 +1884,21 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
                 amount = std::max(0.0f, ws.slip - 0.6f) * 1.25f;
                 if (surface != 0) amount = std::max(amount, std::min(0.25f, speed / 120.0f) * (w >= 2 ? 1.0f : 0.5f));
             }
+            if (rain_wet && surface == 12 && speed > 4.0f) {
+                const float rain_gain = (setup_.weather == 5) ? 0.58f : 0.34f;
+                const float rooster = std::min(rain_gain, (speed / 55.0f) * rain_gain) * (w >= 2 ? 1.0f : 0.55f);
+                amount = std::max(amount, rooster);
+            }
             if (effect_settings_.use_thick_original_spray() && amount > 0.0f) {
-                // Lightweight Original+ smoke: thicker emission + 1 slight lateral puff, zero volumetric shader cost.
-                const float boosted = std::min(1.8f, amount * 1.65f);
+                // Lightweight Original+ smoke/spray: thicker emission + lateral puff for all surfaces
+                // (tire smoke, water spray, sand, grass, gravel, snow) without volumetric shader cost.
+                const float mult = (surface != 0) ? 1.85f : 1.65f;
+                const float boosted = std::min(2.0f, amount * mult);
                 m.smoke.emit(contact, surface, boosted, light, (w & 1) != 0);
-                if (amount > 0.12f) {
-                    const RVec side_off = cright * ((w & 1) != 0 ? 0.14f : -0.14f);
-                    m.smoke.emit(contact + side_off, surface, boosted * 0.85f, light, (w & 1) == 0);
+                if (amount > 0.10f) {
+                    const float spread = (surface != 0) ? 0.18f : 0.14f;
+                    const RVec side_off = cright * ((w & 1) != 0 ? spread : -spread);
+                    m.smoke.emit(contact + side_off, surface, boosted * 0.88f, light, (w & 1) == 0);
                 }
             } else {
                 m.smoke.emit(contact, surface, amount, light, (w & 1) != 0);
@@ -2554,8 +2567,57 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
     o.post_grade = grade_;
     race::apply_glow(o, glow_);
     o.snapshot = snapshot_, o.dissolve = dissolve_, o.keep_last = keep_last_ || trail_ > 0, o.trail = trail_;
-    o.cinema.wet_road = setup_.course.find("wet") != std::string::npos || setup_.course.find("rain") != std::string::npos;
-    o.cinema.night_course = gt3r::race::night_course(m.lamps.count(), night_, m.sun.params().enabled, o.light_diffuse, o.light_ambient);
+    const bool rain_wet = (setup_.weather == 4 || setup_.weather == 5);
+    o.cinema.wet_road = rain_wet || setup_.course.find("wet") != std::string::npos || setup_.course.find("rain") != std::string::npos;
+    o.cinema.night_course = (setup_.time_of_day == 4) || gt3r::race::night_course(m.lamps.count(), night_, m.sun.params().enabled, o.light_diffuse, o.light_ambient);
+    // Procedural Weather & Time-of-Day lighting / fog overrides (Custom Race only; 0 = Original untouched).
+    if (setup_.time_of_day == 1) { // Morning: cool crisp golden-blue light
+        o.light_diffuse[0] *= 1.04f; o.light_diffuse[1] *= 0.98f; o.light_diffuse[2] *= 0.92f;
+        o.light_ambient[0] *= 0.92f; o.light_ambient[1] *= 0.96f; o.light_ambient[2] *= 1.08f;
+        o.env_sky[0] *= 0.95f; o.env_sky[1] *= 0.98f; o.env_sky[2] *= 1.08f;
+        o.fog = true; o.fog_max = std::max(o.fog_max, 0.25f);
+    } else if (setup_.time_of_day == 2) { // Midday: bright neutral high sun
+        o.light_diffuse[0] = std::min(1.5f, o.light_diffuse[0] * 1.12f);
+        o.light_diffuse[1] = std::min(1.5f, o.light_diffuse[1] * 1.12f);
+        o.light_diffuse[2] = std::min(1.5f, o.light_diffuse[2] * 1.12f);
+        o.light_ambient[0] *= 1.06f; o.light_ambient[1] *= 1.06f; o.light_ambient[2] *= 1.08f;
+    } else if (setup_.time_of_day == 3) { // Sunset: warm amber low light
+        o.light_diffuse[0] *= 1.25f; o.light_diffuse[1] *= 0.78f; o.light_diffuse[2] *= 0.48f;
+        o.light_ambient[0] *= 0.95f; o.light_ambient[1] *= 0.68f; o.light_ambient[2] *= 0.62f;
+        o.fog = true; o.fog_max = std::max(o.fog_max, 0.35f);
+        o.fog_color[0] = 0.85f; o.fog_color[1] = 0.48f; o.fog_color[2] = 0.28f;
+        o.env_sky[0] = 0.90f; o.env_sky[1] = 0.46f; o.env_sky[2] = 0.28f;
+    } else if (setup_.time_of_day == 4) { // Night: deep blue dark scene relying on car headlights
+        o.light_diffuse[0] *= 0.22f; o.light_diffuse[1] *= 0.25f; o.light_diffuse[2] *= 0.40f;
+        o.light_ambient[0] *= 0.18f; o.light_ambient[1] *= 0.21f; o.light_ambient[2] *= 0.34f;
+        o.fog = true; o.fog_start = std::min(o.fog_start > 0.0f ? o.fog_start : 220.0f, 180.0f);
+        o.fog_max = std::max(o.fog_max, 0.78f);
+        o.fog_color[0] = 0.03f; o.fog_color[1] = 0.05f; o.fog_color[2] = 0.10f;
+        o.env_sky[0] = 0.03f; o.env_sky[1] = 0.04f; o.env_sky[2] = 0.09f;
+        o.env_horizon[0] = 0.05f; o.env_horizon[1] = 0.07f; o.env_horizon[2] = 0.12f;
+    }
+    if (setup_.weather == 1) { // Clear
+        o.fog_max *= 0.45f;
+    } else if (setup_.weather == 2) { // Overcast
+        o.light_diffuse[0] *= 0.72f; o.light_diffuse[1] *= 0.74f; o.light_diffuse[2] *= 0.78f;
+        o.light_ambient[0] *= 0.92f; o.light_ambient[1] *= 0.94f; o.light_ambient[2] *= 0.98f;
+        o.fog = true; o.fog_max = std::max(o.fog_max, 0.38f);
+        o.fog_color[0] *= 0.85f; o.fog_color[1] *= 0.87f; o.fog_color[2] *= 0.90f;
+    } else if (setup_.weather == 3) { // Fog
+        o.light_diffuse[0] *= 0.65f; o.light_diffuse[1] *= 0.67f; o.light_diffuse[2] *= 0.70f;
+        o.fog = true; o.fog_start = 95.0f; o.fog_max = std::max(o.fog_max, 0.86f);
+        if (setup_.time_of_day != 4) { o.fog_color[0] = 0.72f; o.fog_color[1] = 0.75f; o.fog_color[2] = 0.78f; }
+    } else if (setup_.weather == 4) { // Light Rain
+        o.light_diffuse[0] *= 0.62f; o.light_diffuse[1] *= 0.66f; o.light_diffuse[2] *= 0.74f;
+        o.light_ambient[0] *= 0.82f; o.light_ambient[1] *= 0.86f; o.light_ambient[2] *= 0.94f;
+        o.fog = true; o.fog_start = 140.0f; o.fog_max = std::max(o.fog_max, 0.56f);
+        if (setup_.time_of_day != 4) { o.fog_color[0] = 0.48f; o.fog_color[1] = 0.52f; o.fog_color[2] = 0.58f; }
+    } else if (setup_.weather == 5) { // Heavy Rain
+        o.light_diffuse[0] *= 0.46f; o.light_diffuse[1] *= 0.50f; o.light_diffuse[2] *= 0.58f;
+        o.light_ambient[0] *= 0.66f; o.light_ambient[1] *= 0.70f; o.light_ambient[2] *= 0.78f;
+        o.fog = true; o.fog_start = 85.0f; o.fog_max = std::max(o.fog_max, 0.76f);
+        if (setup_.time_of_day != 4) { o.fog_color[0] = 0.36f; o.fog_color[1] = 0.40f; o.fog_color[2] = 0.46f; }
+    }
     if (const gt3r::race::SunParams& env = course_->env(); env.has_shadow && !o.cinema.night_course) {
         const float el = -env.shadow_elev * kPi / 180.0f;
         const float az = -env.shadow_az * kPi / 180.0f;
