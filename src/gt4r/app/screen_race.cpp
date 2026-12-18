@@ -211,6 +211,7 @@ struct Setup {
     int tire_wear = -1;
     int fuel_use = -1;
     int ai_mode = -1;
+    int ai_tier = -1;
     float ai_rubberband = -1.0f;
     int ai_dnf = -1;
     std::string sequence; // `menus=single_race`: the race's own menus (the sequence's quick project) round the race
@@ -861,6 +862,7 @@ public:
         ws.own_hold = setup.skip == 0 && race::start_hold_steps(setup.start, setup.start_seconds) > 0;
         ws.pace = setup.pace;
         if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+        if (!setup.online && setup.ai_tier >= 0) ws.pace.tier = sim::ai::AiTier(std::clamp(setup.ai_tier, 0, sim::ai::kAiTiers - 1));
         if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
         if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
         if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost;
@@ -4510,6 +4512,7 @@ public:
                 if (chosen->tire_wear >= 0) setup_.tire_wear = chosen->tire_wear;
                 if (chosen->fuel_use >= 0) setup_.fuel_use = chosen->fuel_use;
                 if (chosen->ai_mode >= 0) setup_.ai_mode = chosen->ai_mode;
+                if (chosen->ai_tier >= 0) setup_.ai_tier = chosen->ai_tier;
                 if (chosen->ai_rubberband >= 0.0f) setup_.ai_rubberband = chosen->ai_rubberband;
                 if (chosen->ai_dnf >= 0) setup_.ai_dnf = chosen->ai_dnf;
                 if (!chosen->grid_slots.empty() && chosen->grid_slots.size() == setup_.opponents.size() + 1) setup_.grid_slots = chosen->grid_slots;

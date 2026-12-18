@@ -542,6 +542,7 @@ struct RaceStart {
     int tire_wear = -1;
     int fuel_use = -1;           // -1 default, 0 off, 1 on (Custom Quick Race fuel burn & refueling)
     int ai_mode = -1;          // -1 default (Original), 0 Original, 1 Enhanced
+    int ai_tier = -1;          // -1 default (Exact), 0 Exact, 1 Normal, 2 Hard, 3 Aggressive, 4 Pro
     float ai_rubberband = -1.0f; // -1 default, 0.0 Off, 0.5 Half, 1.0 Full (Enhanced mode)
     int ai_dnf = -1;           // -1 default (Off), 0 Off, 1 On (Enhanced mode)
 };

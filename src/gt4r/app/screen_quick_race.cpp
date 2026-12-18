@@ -122,6 +122,7 @@ struct CustomRace {
     bool tire_wear = false;   // optional tire wear & AI pit stops in Custom Race
     bool fuel_use = false;    // optional fuel consumption & refueling in Custom Race
     bool ai_enhanced = false; // false = Original (PS2 exact), true = Enhanced
+    int ai_tier = 0;          // 0 Exact, 1 Normal, 2 Hard, 3 Aggressive, 4 Pro (tier.h)
     int ai_rubberband = 2;    // 0 = Off, 1 = 50%, 2 = Full (Enhanced mode)
     bool ai_dnf = false;      // optional rare mechanical DNF (Enhanced mode)
     int grid_class = 0;       // 0 Matched, 1 Endurance, 2 JGTC, 3 Road Only, 4 Open
@@ -143,6 +144,7 @@ struct CustomRace {
         if (const std::string v = get("tire_wear"); !v.empty()) tire_wear = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("fuel_use"); !v.empty()) fuel_use = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("ai_enhanced"); !v.empty()) ai_enhanced = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("ai_tier"); !v.empty()) ai_tier = std::clamp(std::atoi(v.c_str()), 0, 4);
         if (const std::string v = get("ai_rubberband"); !v.empty()) ai_rubberband = std::clamp(std::atoi(v.c_str()), 0, 2);
         if (const std::string v = get("ai_dnf"); !v.empty()) ai_dnf = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("grid_class"); !v.empty()) grid_class = std::clamp(std::atoi(v.c_str()), 0, 4);
@@ -154,7 +156,7 @@ struct CustomRace {
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
         cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));
         cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0"), cfg.set(section, "fuel_use", fuel_use ? "1" : "0");
-        cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
+        cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_tier", std::to_string(std::clamp(ai_tier, 0, 4))), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
         cfg.set(section, "ai_dnf", ai_dnf ? "1" : "0"), cfg.set(section, "grid_class", std::to_string(std::clamp(grid_class, 0, 4))), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
         cfg.set(section, "opponents", std::to_string(opponents.size()));
         for (size_t k = 0; k < opponents.size(); ++k) cfg.set(section, "opponent" + std::to_string(k + 1), opponents[k].label + ":" + std::to_string(opponents[k].paint));
@@ -811,6 +813,7 @@ private:
         r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
         r.choice("Fuel use", {"Off", "On"}, custom_.fuel_use ? 1 : 0, [this](size_t i) { custom_.fuel_use = i == 1, keep_custom(); });
         r.choice("AI mode", {"Original", "Enhanced"}, custom_.ai_enhanced ? 1 : 0, [this](size_t i) { custom_.ai_enhanced = i == 1, keep_custom(); });
+        r.choice("AI tier", {"Exact", "Normal", "Hard", "Aggressive", "Pro"}, size_t(std::clamp(custom_.ai_tier, 0, 4)), [this](size_t i) { custom_.ai_tier = int(i), keep_custom(); });
         r.choice("AI rubber-band", {"Off", "50%", "Full"}, size_t(std::clamp(custom_.ai_rubberband, 0, 2)), [this](size_t i) { custom_.ai_rubberband = int(i), keep_custom(); });
         r.choice("AI mechanical DNF", {"Off", "On"}, custom_.ai_dnf ? 1 : 0, [this](size_t i) { custom_.ai_dnf = i == 1, keep_custom(); });
         const int most = field_size(custom_.course) - 1;
@@ -959,6 +962,7 @@ private:
             s.tire_wear = custom_.tire_wear ? 1 : 0;
             s.fuel_use = custom_.fuel_use ? 1 : 0;
             s.ai_mode = custom_.ai_enhanced ? 1 : 0;
+            s.ai_tier = std::clamp(custom_.ai_tier, 0, 4);
             s.ai_rubberband = custom_.ai_rubberband == 0 ? 0.0f : custom_.ai_rubberband == 1 ? 0.5f : 1.0f;
             s.ai_dnf = custom_.ai_dnf ? 1 : 0;
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
