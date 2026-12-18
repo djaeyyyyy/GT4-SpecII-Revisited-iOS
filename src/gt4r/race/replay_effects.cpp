@@ -89,7 +89,8 @@ ReplayEffectSettings ReplayEffectSettings::load(const gt3r::IniDocument& config)
     s.depth_of_field = dof == "off" ? DepthOfField::Off : dof == "standard" ? DepthOfField::Standard : DepthOfField::High;
     const std::string ls = word("lighting_shading", "original");
     s.lighting_shading = ls == "hdr" ? LightingShading::Hdr : ls == "full" ? LightingShading::Full : LightingShading::Original;
-    s.tire_spray = word("tire_spray", "original") == "volumetric" ? TireSpray::Volumetric : TireSpray::Original;
+    const std::string ts = word("tire_spray", "original");
+    s.tire_spray = ts == "volumetric" ? TireSpray::Volumetric : ts == "original_plus" ? TireSpray::OriginalPlus : TireSpray::Original;
     return s;
 }
 
@@ -105,6 +106,8 @@ std::string describe(const ReplayEffectSettings& s) {
         out += std::string(", lighting_shading ") + (s.lighting_shading == L::Hdr ? "hdr" : "full");
     if (s.use_volumetric_spray())
         out += ", tire_spray volumetric";
+    else if (s.use_thick_original_spray())
+        out += ", tire_spray original_plus";
     return out;
 }
 
