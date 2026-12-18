@@ -538,6 +538,8 @@ struct RaceStart {
     std::map<std::string, std::variant<s32, float, std::string>> options;
     // Each entry's start place (0 the front) by the entry's number, 0 the player's (Quick race's custom race); empty: the race's own.
     std::vector<int> grid_slots;
+    // Optional tire wear override for Custom Quick Race: -1 event default, 0 off, 1 on (also enables AI pit stops).
+    int tire_wear = -1;
 };
 std::unique_ptr<Screen> make_race_screen(App& app, const RaceStart& start);
 // Settings -> Cameras: the camera editor (engine app/camera_editor.h) over a moment of a race on the course and with the car of

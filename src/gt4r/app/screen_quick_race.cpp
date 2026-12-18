@@ -119,6 +119,7 @@ struct CustomRace {
     std::string name; // a saved race's ("" : not saved)
     std::string course;
     int laps = 2, place = -1; // the player's start place (0 the front; -1 the back)
+    bool tire_wear = false;   // optional tire wear & AI pit stops in Custom Race
     PickedCar car;
     std::vector<PickedCar> opponents;
 
@@ -134,6 +135,7 @@ struct CustomRace {
         name = get("name"), course = get("course");
         if (const std::string v = get("laps"); !v.empty()) laps = std::clamp(std::atoi(v.c_str()), 1, kMaxLaps);
         if (const std::string v = get("place"); !v.empty()) place = std::atoi(v.c_str());
+        if (const std::string v = get("tire_wear"); !v.empty()) tire_wear = std::atoi(v.c_str()) != 0;
         car = parse(get("car"));
         opponents.clear();
         const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, gt3r::net::kMaxRaceCars - 1);
@@ -141,7 +143,7 @@ struct CustomRace {
     }
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
         cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));
-        cfg.set(section, "place", std::to_string(place)), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
+        cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0"), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
         cfg.set(section, "opponents", std::to_string(opponents.size()));
         for (size_t k = 0; k < opponents.size(); ++k) cfg.set(section, "opponent" + std::to_string(k + 1), opponents[k].label + ":" + std::to_string(opponents[k].paint));
     }
@@ -473,6 +475,7 @@ private:
             r.choice("Color", names, size_t(std::clamp(car_.paint, 0, int(names.size()) - 1)), [this](size_t i) { car_.paint = int(i), keep(); });
         }
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
+        r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
         if (e.kind == Kind::Arcade && prologue_) {
             r.choice("Difficulty", {"1", "2", "3"}, size_t(std::clamp(level_, 0, 2)), [this](size_t i) { level_ = int(i), keep(); });
             std::vector<std::string> laps{"The race's"};
@@ -813,6 +816,7 @@ private:
             s.menus = rt.get(), s.sequence = "single_race";
             custom_.place = std::min(custom_.place, n);
             s.grid_slots = custom_.grid_slots();
+            s.tire_wear = custom_.tire_wear ? 1 : 0;
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
             std::unique_ptr<Screen> race = make_race_screen(app, s);
             race_menus_ = std::move(rt);
