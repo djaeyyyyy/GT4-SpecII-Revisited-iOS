@@ -50,7 +50,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <random>
 #include <set>
+#include <unordered_map>
 
 namespace gt4r {
 
@@ -550,9 +552,104 @@ private:
                 error_ = "Arcade draws no opponents for this car: choose them one by one.";
                 return;
             }
-            std::vector<PickedCar> out = drawn;
-            for (size_t k = out.size(); k < size_t(count) && k < custom_.opponents.size(); ++k) out.push_back(custom_.opponents[k]);
-            while (int(out.size()) < count) out.push_back(drawn[out.size() % drawn.size()]);
+            // Shuffle ALL opponent slots (1..count, covering grid 1..32) with realistic grid rules:
+            // - at most 2 cars per manufacturer in the race (including the player's car)
+            // - at most 1 opponent identical to the player's car (so max 2 identical cars total)
+            static u64 s_shuffle_seq = 0;
+            std::random_device rd;
+            std::mt19937 rng(rd() ^ u32(++s_shuffle_seq * 2654435761u));
+
+            auto maker_of = [&](const std::string& label) -> std::string {
+                if (const CarCatalog::Car* info = cars_->find(label)) {
+                    if (!info->maker_key.empty()) return info->maker_key;
+                    if (!info->maker.empty()) return info->maker;
+                }
+                return label;
+            };
+            auto pick_paint = [&](const std::string& label, int avoid_paint) -> int {
+                const auto& ps = cars_->paints(label);
+                if (ps.empty()) return 0;
+                if (ps.size() == 1) return 0;
+                std::uniform_int_distribution<int> dist(0, int(ps.size()) - 1);
+                int p = dist(rng);
+                if (p == avoid_paint) p = (p + 1) % int(ps.size());
+                return p;
+            };
+
+            std::unordered_map<std::string, int> maker_count;
+            std::unordered_map<std::string, int> label_count;
+            const std::string player_label = custom_.car.label;
+            maker_count[maker_of(player_label)] = 1;
+            label_count[player_label] = 1;
+
+            auto try_add = [&](std::vector<PickedCar>& out, const PickedCar& cand, bool strict_maker, int max_non_player_dup) -> bool {
+                if (int(out.size()) >= count || cand.label.empty()) return false;
+                const std::string mk = maker_of(cand.label);
+                const bool is_player_model = (cand.label == player_label);
+                if (is_player_model && label_count[cand.label] >= 2) return false; // max 1 clone of player's car
+                if (!is_player_model && label_count[cand.label] >= max_non_player_dup) return false;
+                if (strict_maker && maker_count[mk] >= 2) return false; // max 2 cars per manufacturer
+                PickedCar chosen = cand;
+                if (is_player_model && chosen.paint == custom_.car.paint) chosen.paint = pick_paint(chosen.label, custom_.car.paint);
+                out.push_back(chosen);
+                ++maker_count[mk];
+                ++label_count[cand.label];
+                return true;
+            };
+
+            std::vector<PickedCar> out;
+            out.reserve(size_t(count));
+
+            // Pass 1: Arcade's level-matched opponents (shuffled).
+            std::shuffle(drawn.begin(), drawn.end(), rng);
+            for (const PickedCar& d : drawn) try_add(out, d, true, 1);
+
+            // Build candidate pool from the whole catalog, preferring a similar price bracket first.
+            if (int(out.size()) < count) {
+                u32 ref_price = 0;
+                if (const CarCatalog::Car* pc = cars_->find(player_label)) ref_price = pc->price;
+                if (ref_price == 0 && !drawn.empty()) {
+                    u64 sum = 0;
+                    int n = 0;
+                    for (const PickedCar& d : drawn)
+                        if (const CarCatalog::Car* dc = cars_->find(d.label); dc && dc->price > 0) sum += dc->price, ++n;
+                    if (n > 0) ref_price = u32(sum / u64(n));
+                }
+
+                std::vector<const CarCatalog::Car*> near_pool, rest_pool;
+                for (const CarCatalog::Car& car : cars_->cars()) {
+                    if (ref_price > 0 && car.price > 0 && car.price >= ref_price * 2 / 5 && car.price <= ref_price * 5 / 2)
+                        near_pool.push_back(&car);
+                    else
+                        rest_pool.push_back(&car);
+                }
+                std::shuffle(near_pool.begin(), near_pool.end(), rng);
+                std::shuffle(rest_pool.begin(), rest_pool.end(), rng);
+
+                // Pass 2: similar class, strict maker cap (<=2) & unique car models.
+                for (const CarCatalog::Car* car : near_pool) {
+                    if (int(out.size()) >= count) break;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
+                }
+                // Pass 3: full catalog, strict maker cap (<=2) & unique car models.
+                for (const CarCatalog::Car* car : rest_pool) {
+                    if (int(out.size()) >= count) break;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
+                }
+                // Pass 4 (rare fallback for huge grids / small catalogs): relax maker cap, still max 1 player clone.
+                for (const CarCatalog::Car* car : near_pool) {
+                    if (int(out.size()) >= count) break;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
+                }
+                for (const CarCatalog::Car* car : rest_pool) {
+                    if (int(out.size()) >= count) break;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
+                }
+                while (int(out.size()) < count) {
+                    const PickedCar& d = drawn[out.size() % drawn.size()];
+                    out.push_back({d.label, pick_paint(d.label, d.label == player_label ? custom_.car.paint : -1)});
+                }
+            }
             custom_.opponents = out;
         } catch (const std::exception& e) {
             error_ = std::string("Arcade's draw failed: ") + e.what();
