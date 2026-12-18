@@ -5843,7 +5843,7 @@ private:
         int feed = 1, bspec = 0;               // +0xF8, +0xFC
     };
 
-    static bool rear_zone_held(const App& app) {
+    static bool rear_zone_held(App& app) {
         const std::string zone = app.config().get("touch", "rear_zone").value_or("off");
         if (zone == "off" || zone.empty()) return false;
         const float zw = std::clamp(float(std::atof(app.config().get("touch", "rear_zone_width").value_or("35").c_str())) * 0.01f, 0.15f, 1.0f);
