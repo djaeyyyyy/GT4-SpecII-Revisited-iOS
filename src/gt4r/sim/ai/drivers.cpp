@@ -6,6 +6,7 @@
 #include "gt4r/disc/disc.h"
 #include "gt4r/formats/course/ai_line_course.h"
 #include "gt4r/sim/exact_bridge.h"
+#include "gt4r/sim/ai/tier.h"
 #include "gt4r/sim/rules_build.h"
 #include "sim/exact/tick.h"
 
@@ -69,6 +70,7 @@ struct Field::Driver {
     bool reverse = false;
     u16 shift_lock = 0;
     float applied_throttle = 0;
+    PedalState pedals;      // (tier.h) the pedals as a tier last output them; unused by AiTier::Exact
     // Checks.
     Incidents inc;
     bool was_wall = false, was_car = false, was_off = false;
@@ -288,6 +290,7 @@ void Field::setup(Driver& d) {
     if (brk != 100) d.brake_mult = d.brake_mult * (int_f(brk) * kHundredth);
     if (cs != 100) d.corner_mult = d.corner_mult * (int_f(cs) * kHundredth);
     if (off) d.p.corner_offset = d.p.corner_offset + int_f(off) * kPerKmh;
+    if (pace_.tier != AiTier::Exact && d.control == 2) tune(d.p, pace_.tier, d.index); // (tier.h; never for Exact)
     // The pace level (0x3F1890): a computer driver's starting level, passing allowed but in a run alone.
     {
         const Tables::PaceLevel& l = tables_.pace[tables_.pace_start[1]];
@@ -726,6 +729,17 @@ bool Field::request_line(Driver& d, int line, bool at_once) {
     replan(d);
     ++d.inc.lane_changes;
     return true;
+}
+
+// (tier.h) the car's lateral acceleration over the grip its tires have, as the arcs' status reads it (0 without a grip).
+F Field::lateral_use(const Driver& d) const {
+    const ex::Car& c = session_->record(d.car);
+    F grip;
+    const int count = int(d.lay_raw[1]);
+    for (int w = 0; w < count && w < 4; ++w) grip = grip + tire_view(*session_, tables_.known, d.car, d.lay, w, c.w[size_t(w)].surface).grip;
+    if (count <= 0 || grip == F()) return F();
+    const F g = lat_x_[d.car] / (grip / int_f(count));
+    return g < F() ? -g : g;
 }
 
 // 0x463EA8: the point bookkeeping, the braking point, the status; the throttle's multiplier.
@@ -1926,6 +1940,11 @@ void Field::decide(Driver& d) {
             if (d.enhanced_brake_ratio > cur_b) d.brake = F(d.enhanced_brake_ratio);
             if (d.enhanced_brake_ratio > 0.1f) d.throttle = F();
         }
+        if (pace_.tier != AiTier::Exact && d.control == 2 && d.kind == 0 && d.state == 0 && d.pit == 0) {
+            // (tier.h) the pedals as the tier drives them: grip-capped, trailing into the arc, throttle eased out of it.
+            const PedalInput in{c.speed, mode == 1 || mode == 2 ? aim : next, lateral_use(d), c.dt};
+            shape(profile(pace_.tier), in, d.pedals, d.brake, d.throttle);
+        }
         int rank = ranks_[d.car];
         session_->rank(d.car, rank);
         if (5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);
@@ -1972,6 +1991,10 @@ void Field::rubber_band() {
     const Cars& cars = *session_;
     const size_t n = cars.size();
     if (n == 0) return;
+    if (profile(pace_.tier).no_rubber_band) { // (tier.h: Pro) the event's overall factor only
+        for (F& s : scale_) s = band_.on ? band_.global : kOne;
+        return;
+    }
     if (pace_.ai_mode == AiMode::Enhanced) {
         const float rb = std::clamp(pace_.ai_rubberband_scale, 0.0f, 1.0f);
         if (rb <= 0.0f) {
