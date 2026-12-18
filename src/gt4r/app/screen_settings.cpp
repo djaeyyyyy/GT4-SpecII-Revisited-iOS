@@ -586,12 +586,6 @@ private:
         rows_.slider("Tilt for full lock", c.tilt_range, 10, 90, 1, [](float v) { return std::to_string(int(std::lround(v))) + " degrees"; },
                      [set](float v) { set([&](TC& n) { n.tilt_range = v; }); });
         rows_.choice("Look around", {"Off", "Drag sideways on the open screen"}, c.look, [set](size_t i) { set([&](TC& n) { n.look = i == 1; }); });
-        config_row(app, "Rear touch zone", "touch", "rear_zone",
-                   {{"off", "Off"}, {"top", "Top strip"}, {"bottom", "Bottom strip"}, {"left", "Left edge"}, {"right", "Right edge"}}, "off");
-        config_row(app, "Rear zone width", "touch", "rear_zone_width",
-                   {{"15", "15 %"}, {"25", "25 %"}, {"35", "35 %"}, {"50", "50 %"}, {"65", "65 %"}, {"80", "80 %"}, {"100", "100 %"}}, "35");
-        config_row(app, "Rear zone height", "touch", "rear_zone_height",
-                   {{"10", "10 %"}, {"15", "15 %"}, {"20", "20 %"}, {"25", "25 %"}, {"35", "35 %"}}, "15");
         rows_.slider("Controls' opacity", c.opacity, 0.05f, 1, 0.05f, percent, [set](float v) { set([&](TC& n) { n.opacity = v; }); });
         rows_.slider("Controls' size", c.size, 0.6f, 1.6f, 0.05f, percent, [set](float v) { set([&](TC& n) { n.size = v; }); });
         rows_.choice("Pedals on the", {"Right, steering on the left", "Left, steering on the right"}, c.left_handed,
@@ -618,6 +612,9 @@ private:
                    {{"0", "Off"}, {"0.5", "50%"}, {"1", "Full"}}, "1");
         config_row(app, "AI mechanical DNF", "ai", "ai_dnf",
                    {{"off", "Off"}, {"on", "On"}}, "off");
+        rows_.heading("Race HUD");
+        config_row(app, "Position HUD", "hud", "position_style",
+                   {{"number", "Number only"}, {"with_total", "With grid total (1/32)"}}, "number");
         rows_.heading("Protected modes");
         rows_.info("Online / Replay / Demo", "Always Original + Exact");
         rows_.info("License / Mission / Solo", "Always Original + Exact");
@@ -661,6 +658,14 @@ private:
         } else if (label == "AI mechanical DNF") {
             title = "AI MECHANICAL DNF";
             body = "Enables rare, realistic AI mechanical retirements (~0.8% chance per AI car per lap) in Enhanced mode so not every race finishes with an identical field.";
+        } else if (label == "Position HUD") {
+            title = "POSITION HUD";
+            const std::string style = app.config().get("hud", "position_style").value_or("number");
+            if (style == "with_total") {
+                body = "With grid total: Shows your position followed by a smaller total field count (e.g. 1/32) so it stays compact on screen.";
+            } else {
+                body = "Number only: Classic GT4 position display supporting full grids up to 32 cars without capping at 9.";
+            }
         } else {
             body = "Global AI settings apply to Arcade, Custom Race, and offline GT Mode races. Online, Replay, Demo, License, Mission, and Solo runs always stay Original + Exact.";
         }

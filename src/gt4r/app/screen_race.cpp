@@ -113,6 +113,7 @@
 #include <deque>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -2896,9 +2897,10 @@ public:
         }
         const race::RaceFlow& flow = shown_flow();
         h.place = flow.place(target);
+        h.total_cars = int(cars.size());
         // The best lap's ghost while its lap runs: counted in Position, and its mark on the map (✔ 25-sound-cars: Position 2 and
         // the ghost's mark beside the player's).
-        if (target == 0 && !replaying_ && ghost_car()) h.place = place_with_ghost(h.place), h.cars.push_back({ghost_car()->position.x, ghost_car()->position.z});
+        if (target == 0 && !replaying_ && ghost_car()) h.place = place_with_ghost(h.place), h.total_cars += 1, h.cars.push_back({ghost_car()->position.x, ghost_car()->position.z});
         h.lap = flow.lap_shown(target), h.laps = setup_.laps;
         // (no lap count on a road section and on a course without a lap, 0x34C470 and COURSE +0x12, nor in a test that counts cones)
         {
@@ -5358,6 +5360,7 @@ public:
                 const menu::GameSettings::Display& d = settings_.display;
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
                 hud_state_.show_position = d.position, hud_state_.show_meter = d.meter;
+                hud_state_.show_position_total = app.config().get("hud", "position_style").value_or("number") == "with_total";
                 // (Spec II keeps a copy of the transmission's setting in race_display_car_name: its pages have no such switch.)
                 hud_state_.show_car_name = d.car_name || (app.disc() && app.disc()->info().specii);
                 hud_state_.show_g_meter = d.g_meter;
@@ -5844,16 +5847,14 @@ private:
     };
 
     static bool rear_zone_held(App& app) {
-        const std::string zone = app.config().get("touch", "rear_zone").value_or("off");
-        if (zone == "off" || zone.empty()) return false;
-        const float zw = std::clamp(float(std::atof(app.config().get("touch", "rear_zone_width").value_or("35").c_str())) * 0.01f, 0.15f, 1.0f);
-        const float zh = std::clamp(float(std::atof(app.config().get("touch", "rear_zone_height").value_or("15").c_str())) * 0.01f, 0.10f, 0.35f);
-        float x0 = 0.0f, y0 = 0.0f, x1 = 1.0f, y1 = 1.0f;
-        if (zone == "top") { x0 = 0.5f - zw * 0.5f; x1 = 0.5f + zw * 0.5f; y0 = 0.0f; y1 = zh; }
-        else if (zone == "bottom") { x0 = 0.5f - zw * 0.5f; x1 = 0.5f + zw * 0.5f; y0 = 1.0f - zh; y1 = 1.0f; }
-        else if (zone == "left") { x0 = 0.0f; x1 = zh; y0 = 0.5f - zw * 0.5f; y1 = 0.5f + zw * 0.5f; }
-        else if (zone == "right") { x0 = 1.0f - zh; x1 = 1.0f; y0 = 0.5f - zw * 0.5f; y1 = 0.5f + zw * 0.5f; }
-        else return false;
+        const auto on = app.config().get("touch", "rear_zone_on");
+        if (!on || (*on != "1" && *on != "on" && *on != "true")) return false;
+        const float rw = std::clamp(std::strtof(app.config().get("touch", "rear_zone_w").value_or("0.36").c_str(), nullptr), 0.10f, 1.00f);
+        const float rh = std::clamp(std::strtof(app.config().get("touch", "rear_zone_h").value_or("0.18").c_str(), nullptr), 0.06f, 0.60f);
+        const float rx = std::clamp(std::strtof(app.config().get("touch", "rear_zone_x").value_or("0.50").c_str(), nullptr), rw * 0.5f, 1.0f - rw * 0.5f);
+        const float ry = std::clamp(std::strtof(app.config().get("touch", "rear_zone_y").value_or("0.10").c_str(), nullptr), rh * 0.5f, 1.0f - rh * 0.5f);
+        const float x0 = rx - rw * 0.5f, x1 = rx + rw * 0.5f;
+        const float y0 = ry - rh * 0.5f, y1 = ry + rh * 0.5f;
         int n_dev = 0;
         if (SDL_TouchID* devs = SDL_GetTouchDevices(&n_dev)) {
             bool hit = false;
