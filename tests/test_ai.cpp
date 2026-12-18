@@ -625,3 +625,43 @@ TEST(ai_enhanced_overtake_no_zigzag) {
     // Must not zig-zag repeatedly during the 1.5 s overtake window.
     CHECK(field.incidents(0).lane_changes <= 2);
 }
+
+TEST(ai_enhanced_dense_grid_and_blue_flag) {
+    // 20-car synthetic grid: verify deterministic proximity culling and no crash on >6 cars.
+    constexpr size_t kN = 20;
+    SyntheticCars cars(kN);
+    std::vector<size_t> comp;
+    for (size_t i = 0; i < kN; ++i) {
+        cars.recs[i].speed = gt3r::ee::F(30.0f);
+        cars.recs[i].pos.y = gt3r::ee::F(float(i) * 18.0f);
+        cars.states[i].course_v = float(i) * 18.0f;
+        comp.push_back(i);
+    }
+    // Put car 0 (1 lap ahead) closing fast behind lapped car 1.
+    cars.states[0].lap = 2;
+    cars.states[1].lap = 1;
+    cars.recs[0].pos.y = gt3r::ee::F(10.0f);
+    cars.recs[1].pos.y = gt3r::ee::F(18.0f);
+    cars.states[0].course_v = 10.0f;
+    cars.states[1].course_v = 18.0f;
+
+    const course::AiData data = make_sbend_ai_data();
+    const sim::Program program;
+
+    sim::ai::Pace pace;
+    pace.ai_mode = sim::ai::AiMode::Enhanced;
+    pace.ai_rubberband_scale = 0.0f;
+
+    sim::ai::Field f1(cars, data, program, comp, pace);
+    sim::ai::Field f2(cars, data, program, comp, pace);
+    std::vector<race::CarInput> in1(kN), in2(kN);
+    f1.drive(in1);
+    f2.drive(in2);
+
+    for (size_t i = 0; i < kN; ++i) {
+        CHECK(in1[i].throttle == in2[i].throttle);
+        CHECK(in1[i].brake == in2[i].brake);
+        CHECK(in1[i].steer_angle == in2[i].steer_angle);
+        CHECK(f1.time_scale_bits(i) == 0x3F800000u);
+    }
+}
