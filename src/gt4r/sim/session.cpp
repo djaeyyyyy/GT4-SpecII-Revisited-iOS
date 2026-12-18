@@ -270,9 +270,35 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
         } else if (gt4_rules_ && size_t(want) < road_->grid.size()) {
             at = road_->grid[size_t(want)]; // (the place as the road has it: the set-up's query finds the road from 5 m above)
         } else if (size_t(want) >= places.size()) {
-            at = places[0];
-            const float back = 8.0f * float(want);
-            at.pos.x -= std::sin(at.heading) * back, at.pos.z -= std::cos(at.heading) * back;
+            const size_t n = places.size();
+            if (n >= 2) {
+                // Match the 2-column staggered/zigzag pattern and longitudinal row spacing of grid slots 1..6.
+                const size_t parity = size_t(want) & 1u;
+                size_t ref_idx = n - 1;
+                if ((ref_idx & 1u) != parity && n >= 2) --ref_idx;
+                at = places[ref_idx];
+                const float fx = std::sin(at.heading), fz = std::cos(at.heading);
+                float row_step = 16.0f;
+                if (n >= 4) {
+                    const size_t prev_same = ref_idx - 2;
+                    const float dx = places[prev_same].pos.x - places[ref_idx].pos.x;
+                    const float dz = places[prev_same].pos.z - places[ref_idx].pos.z;
+                    const float proj = dx * fx + dz * fz;
+                    if (proj > 4.0f) row_step = proj;
+                } else {
+                    const float dx = places[0].pos.x - places[1].pos.x;
+                    const float dz = places[0].pos.z - places[1].pos.z;
+                    const float proj = std::fabs(dx * fx + dz * fz);
+                    if (proj > 2.0f) row_step = proj * 2.0f;
+                }
+                const float extra_rows = float((size_t(want) - ref_idx) / 2);
+                const float back = row_step * extra_rows;
+                at.pos.x -= fx * back, at.pos.z -= fz * back;
+            } else {
+                at = places[0];
+                const float back = 8.0f * float(want);
+                at.pos.x -= std::sin(at.heading) * back, at.pos.z -= std::cos(at.heading) * back;
+            }
             GroundHit h;
             if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
         }
