@@ -861,10 +861,27 @@ public:
         ws.conductor = setup.conductor, ws.section = setup.rules.section;
         ws.own_hold = setup.skip == 0 && race::start_hold_steps(setup.start, setup.start_seconds) > 0;
         ws.pace = setup.pace;
-        if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
-        if (!setup.online && setup.ai_tier >= 0) ws.pace.tier = sim::ai::AiTier(std::clamp(setup.ai_tier, 0, sim::ai::kAiTiers - 1));
-        if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
-        if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
+        const bool is_solo_seq = setup.solo || setup.sequence == "time_trial" || setup.sequence == "freerun" || setup.sequence == "machinetest" || is_license(setup.sequence);
+        const bool ai_safe = !setup.online && setup.replay_file.empty() && !setup.demo_run && !setup.world_record &&
+                             setup.sequence != "replay" && setup.sequence != "mission" && !is_solo_seq;
+        if (ai_safe) {
+            const std::string g_mode = app.config().get("ai", "ai_mode").value_or("original");
+            const std::string g_tier = app.config().get("ai", "ai_tier").value_or("exact");
+            const std::string g_rb = app.config().get("ai", "ai_rubberband").value_or("1");
+            const std::string g_dnf = app.config().get("ai", "ai_dnf").value_or("off");
+            ws.pace.ai_mode = (g_mode == "enhanced") ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+            ws.pace.tier = sim::ai::parse_tier(g_tier);
+            ws.pace.ai_rubberband_scale = std::clamp(float(std::atof(g_rb.c_str())), 0.0f, 1.0f);
+            ws.pace.ai_dnf = (g_dnf == "on" || g_dnf == "1");
+            if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+            if (setup.ai_tier >= 0) ws.pace.tier = sim::ai::AiTier(std::clamp(setup.ai_tier, 0, sim::ai::kAiTiers - 1));
+            if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
+            if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
+        } else {
+            ws.pace.ai_mode = sim::ai::AiMode::Original;
+            ws.pace.tier = sim::ai::AiTier::Exact;
+            ws.pace.ai_dnf = false;
+        }
         if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost;
         else if (setup.tire_wear >= 0) {
             ws.lan_wear = setup.tire_wear;
@@ -3254,10 +3271,11 @@ public:
         // Ours: a custom camera with its mirror on, where the player put it, at its size: from the in-car view, looking back.
         race::ViewPose pit;
         const gt3r::race::CustomCamera* own = custom();
-        const bool mirror = mount_ == race::DriveCamera::kInCar ? !camera_.aside() : own && own->mirror;
+        const bool interior = mount_ == race::DriveCamera::kInterior;
+        const bool mirror = (mount_ == race::DriveCamera::kInCar || interior) ? !camera_.aside() : own && own->mirror;
         if (mirror && !world_->pit_camera(focus(), pit) && !finish_view() && !replaying_ && !demonstrating() && (!flow_.player_finished() || editing_) && !menu_scene_ && !watched_ && !start_camera_.active() && !opening_tv() && !look_back && !setup_.look_back) {
             race::ViewPose from = pose;
-            if (own) {
+            if (own || interior) {
                 const size_t f = std::min(focus(), cars.size() - 1);
                 from = camera_.pose(cars[f], world_->visual(f).body_matrix(cars[f]), world_->visual(f).mounts(), race::DriveCamera::kInCar, false);
             }
@@ -5213,7 +5231,7 @@ public:
         const bool mine = !race_->watched() && !race_->replaying();
         player_input_ = input::read_player(app.input(), 0, wheel_, !mine ? input::Mode::Watch : directions_taken ? input::Mode::DriveNoDirections : input::Mode::Drive);
         if (mine && app.touch_camera()) player_input_.views |= input::RaceInput::kPlayView; // (the on-screen CAM, on every layout)
-        if (mine && app.touch_look_back()) player_input_.views |= input::RaceInput::kBackView; // (and REAR)
+        if (mine && (app.touch_look_back() || rear_zone_held(app))) player_input_.views |= input::RaceInput::kBackView; // (REAR button or adjustable touch zone)
         touch_look_ = mine && app.touch_look();
         if (touch_look_) player_input_.stick[2] = (*app.touch_look())[0], player_input_.stick[3] = (*app.touch_look())[1]; // (and the look around)
         if (mine && app.touch_action(gt3r::TouchAction::Ghost)) player_input_.special |= input::RaceInput::kGhost;
@@ -5824,6 +5842,37 @@ private:
         std::array<int, 2> tire{};             // +0xF0 / +0xF4
         int feed = 1, bspec = 0;               // +0xF8, +0xFC
     };
+
+    static bool rear_zone_held(const App& app) {
+        const std::string zone = app.config().get("touch", "rear_zone").value_or("off");
+        if (zone == "off" || zone.empty()) return false;
+        const float zw = std::clamp(float(std::atof(app.config().get("touch", "rear_zone_width").value_or("35").c_str())) * 0.01f, 0.15f, 1.0f);
+        const float zh = std::clamp(float(std::atof(app.config().get("touch", "rear_zone_height").value_or("15").c_str())) * 0.01f, 0.10f, 0.35f);
+        float x0 = 0.0f, y0 = 0.0f, x1 = 1.0f, y1 = 1.0f;
+        if (zone == "top") { x0 = 0.5f - zw * 0.5f; x1 = 0.5f + zw * 0.5f; y0 = 0.0f; y1 = zh; }
+        else if (zone == "bottom") { x0 = 0.5f - zw * 0.5f; x1 = 0.5f + zw * 0.5f; y0 = 1.0f - zh; y1 = 1.0f; }
+        else if (zone == "left") { x0 = 0.0f; x1 = zh; y0 = 0.5f - zw * 0.5f; y1 = 0.5f + zw * 0.5f; }
+        else if (zone == "right") { x0 = 1.0f - zh; x1 = 1.0f; y0 = 0.5f - zw * 0.5f; y1 = 0.5f + zw * 0.5f; }
+        else return false;
+        int n_dev = 0;
+        if (SDL_TouchID* devs = SDL_GetTouchDevices(&n_dev)) {
+            bool hit = false;
+            for (int d = 0; d < n_dev && !hit; ++d) {
+                int n_f = 0;
+                if (SDL_Finger** fingers = SDL_GetTouchFingers(devs[d], &n_f)) {
+                    for (int f = 0; f < n_f; ++f) {
+                        if (fingers[f] && fingers[f]->x >= x0 && fingers[f]->x <= x1 && fingers[f]->y >= y0 && fingers[f]->y <= y1) {
+                            hit = true; break;
+                        }
+                    }
+                    SDL_free(fingers);
+                }
+            }
+            SDL_free(devs);
+            if (hit) return true;
+        }
+        return false;
+    }
 
     bool update_pit_menu(App& app, const MenuInput& m, double dt) {
         // (No menu while a replay or a recorded race plays: a replay's race has no pit menu object, RaceArcade::vf38 0x3870E8 in

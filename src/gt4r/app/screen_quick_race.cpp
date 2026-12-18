@@ -46,6 +46,7 @@
 #include "app/text_keyboard.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -764,8 +765,23 @@ private:
                         else if (same_kind && (close_price || close_era)) class_pool.push_back(&car);
                         else rest_pool.push_back(&car);
                     }
-                    std::shuffle(tight_pool.begin(), tight_pool.end(), rng);
-                    std::shuffle(class_pool.begin(), class_pool.end(), rng);
+                    auto closeness = [&](const CarCatalog::Car* car) {
+                        float score = 0.0f;
+                        if (ref_price > 0 && car->price > 0) {
+                            score += std::fabs(std::log(float(car->price) / float(ref_price))) * 2.5f;
+                        } else if (ref_price > 0) {
+                            score += 2.0f;
+                        }
+                        if (player_year > 0 && car->year > 0) {
+                            score += float(std::abs(car->year - player_year)) * 0.12f;
+                        } else if (player_year > 0) {
+                            score += 1.0f;
+                        }
+                        std::uniform_real_distribution<float> jitter(0.0f, 0.35f);
+                        return score + jitter(rng);
+                    };
+                    std::sort(tight_pool.begin(), tight_pool.end(), [&](const CarCatalog::Car* a, const CarCatalog::Car* b) { return closeness(a) < closeness(b); });
+                    std::sort(class_pool.begin(), class_pool.end(), [&](const CarCatalog::Car* a, const CarCatalog::Car* b) { return closeness(a) < closeness(b); });
                     std::shuffle(rest_pool.begin(), rest_pool.end(), rng);
 
                     if (gcls == 4) {
@@ -812,10 +828,7 @@ private:
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
         r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
         r.choice("Fuel use", {"Off", "On"}, custom_.fuel_use ? 1 : 0, [this](size_t i) { custom_.fuel_use = i == 1, keep_custom(); });
-        r.choice("AI mode", {"Original", "Enhanced"}, custom_.ai_enhanced ? 1 : 0, [this](size_t i) { custom_.ai_enhanced = i == 1, keep_custom(); });
-        r.choice("AI tier", {"Exact", "Normal", "Hard", "Aggressive", "Pro"}, size_t(std::clamp(custom_.ai_tier, 0, 4)), [this](size_t i) { custom_.ai_tier = int(i), keep_custom(); });
-        r.choice("AI rubber-band", {"Off", "50%", "Full"}, size_t(std::clamp(custom_.ai_rubberband, 0, 2)), [this](size_t i) { custom_.ai_rubberband = int(i), keep_custom(); });
-        r.choice("AI mechanical DNF", {"Off", "On"}, custom_.ai_dnf ? 1 : 0, [this](size_t i) { custom_.ai_dnf = i == 1, keep_custom(); });
+        // AI mode, difficulty, rubber-band, and DNF are now configured globally in Settings > Gameplay.
         const int most = field_size(custom_.course) - 1;
         if (most <= 0) {
             r.info("Opponents", "none on this course");
@@ -961,10 +974,7 @@ private:
             s.grid_slots = custom_.grid_slots();
             s.tire_wear = custom_.tire_wear ? 1 : 0;
             s.fuel_use = custom_.fuel_use ? 1 : 0;
-            s.ai_mode = custom_.ai_enhanced ? 1 : 0;
-            s.ai_tier = std::clamp(custom_.ai_tier, 0, 4);
-            s.ai_rubberband = custom_.ai_rubberband == 0 ? 0.0f : custom_.ai_rubberband == 1 ? 0.5f : 1.0f;
-            s.ai_dnf = custom_.ai_dnf ? 1 : 0;
+            // Global AI settings come from Settings > Gameplay (config.ini [ai]).
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
             std::unique_ptr<Screen> race = make_race_screen(app, s);
             race_menus_ = std::move(rt);
