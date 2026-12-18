@@ -824,7 +824,14 @@ F Field::braking(Driver& d) {
         constexpr float kMaxLookDist = 250.0f;
         const float v_host = c.speed.host();
         const float aggr = std::clamp(pace_.ai_aggression, 0.0f, 1.0f);
-        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr));
+        float avg_wear = 1.0f;
+        if (session_->wear_on()) {
+            float ws = 0.0f;
+            for (int w = 0; w < 4; ++w) ws += std::clamp(c.w[size_t(w)].wear_grip.host(), 0.2f, 1.0f);
+            avg_wear = ws * 0.25f;
+        }
+        const float wear_brake_mul = avg_wear < 0.88f ? std::max(0.72f, avg_wear / 0.88f) : 1.0f;
+        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul);
         const LinePoint& first_pt = pts[size_t(bp)];
         float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
         float worst_excess = -1.0e9f;
@@ -837,7 +844,7 @@ F Field::braking(Driver& d) {
                 if (vp < v_host) {
                     const u8 surf = u8(lp.surface % 24);
                     const TireView rf = tire_view(*session_, tables_.known, d.car, d.lay, d.lay_raw[0xC], surf);
-                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host();
+                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host() * std::clamp(avg_wear, 0.5f, 1.0f);
                     if (mu < 0.2f) mu = 0.2f;
                     const float df = d.p.downforce.host();
                     const float qh = 1.0f + df * v_host * v_host;
