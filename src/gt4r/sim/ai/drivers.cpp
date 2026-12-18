@@ -84,6 +84,13 @@ struct Field::Driver {
     int kind = 0;           // F+0x467: the driver's kind (0 racing)
     ex::Driver ai;          // Prologue's driver record (the fields above follow it)
     bool event_done = false; // (the event's percents on a pad's car its driver took over)
+    // Enhanced AI state (unused when Pace::ai_mode == AiMode::Original).
+    float enhanced_brake_ratio = 0.0f;
+    float enhanced_target_v = 0.0f;
+    s16 enhanced_lane_hold = 0; // hysteresis ticks before returning to kMain
+    int enhanced_pass_car = -1; // car currently being overtaken
+    int enhanced_last_lap = 0;  // last lap checked for occasional DNF
+    u32 enhanced_dnf_rng = 0;   // deterministic RNG state per driver for DNF rolls
 };
 
 struct Field::PrologueDrivers {
@@ -100,7 +107,8 @@ struct Field::Near {
     F gap_left{1000.0f}, gap_right{1000.0f}; // +0x58 / +0x5C
     F contact;                               // +0x44
     int follow = -1;                         // +0x51
-    int chain = 0;                           // +0x6A
+    int chain = 0;
+    bool blue_flag = false; // Enhanced mode: lapped car has a faster leader closing behind                           // +0x6A
     // The threat record (0x469888): the car closed on soonest, its gap and closing speed (+0x53 / +0x60 / +0x64).
     int threat = -1;
     F threat_gap{1000.0f}, threat_rate{-1000.0f};
@@ -194,6 +202,7 @@ void Field::init(const course::AiData& data, const Program& program, std::span<c
     if (prologue_ && session.wear_on()) prologue_->wear.max = kOne;
     drivers_.resize(n);
     ranks_.assign(n, 0);
+    order_.assign(n, 0);
     near_.assign(n, Near{});
     scale_.assign(n, kOne);
     // The band (0x365480): percents x 0.01, the start gaps in metres, the full gaps x 10 m, the overall percent (0: 100).
@@ -722,6 +731,8 @@ bool Field::request_line(Driver& d, int line, bool at_once) {
 // 0x463EA8: the point bookkeeping, the braking point, the status; the throttle's multiplier.
 F Field::braking(Driver& d) {
     d.status = 0;
+    d.enhanced_brake_ratio = 0.0f;
+    d.enhanced_target_v = 0.0f;
     if (d.line == CourseLines::kPitStop) return kOne;
     const ex::Car& c = session_->record(d.car);
     const std::vector<LinePoint>& pts = lines_.line(d.line);
@@ -805,6 +816,72 @@ F Field::braking(Driver& d) {
             d.status = 2;
             // A B-spec driver learns at each braking point by the car's speed (0x4684A8).
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 1, v);
+        }
+    }
+    // Enhanced AI Milestone 1: multi-segment curvature/braking lookahead (no heap allocation, no RNG advance).
+    if (pace_.ai_mode == AiMode::Enhanced && d.kind == 0 && d.state == 0 && d.line != CourseLines::kPitLane) {
+        constexpr int kLookaheadPts = 6;
+        constexpr float kMaxLookDist = 250.0f;
+        const float v_host = c.speed.host();
+        const float aggr = std::clamp(pace_.ai_aggression, 0.0f, 1.0f);
+        float avg_wear = 1.0f;
+        if (session_->wear_on()) {
+            float ws = 0.0f;
+            for (int w = 0; w < 4; ++w) ws += std::clamp(c.w[size_t(w)].wear_grip.host(), 0.2f, 1.0f);
+            avg_wear = ws * 0.25f;
+        }
+        const float wear_brake_mul = avg_wear < 0.88f ? std::max(0.72f, avg_wear / 0.88f) : 1.0f;
+        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul);
+        const LinePoint& first_pt = pts[size_t(bp)];
+        float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
+        float worst_excess = -1.0e9f;
+        float worst_dist = 0.0f, worst_to = 0.0f, worst_v = 0.0f;
+        int idx = bp;
+        for (int step = 0; step < kLookaheadPts && dist_along <= kMaxLookDist; ++step) {
+            const LinePoint& lp = pts[size_t(idx)];
+            if (lp.speed_adjust != -128 && lp.kind != 0) {
+                const float vp = corner_speed(d, idx).host();
+                if (vp < v_host) {
+                    const u8 surf = u8(lp.surface % 24);
+                    const TireView rf = tire_view(*session_, tables_.known, d.car, d.lay, d.lay_raw[0xC], surf);
+                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host() * std::clamp(avg_wear, 0.5f, 1.0f);
+                    if (mu < 0.2f) mu = 0.2f;
+                    const float df = d.p.downforce.host();
+                    const float qh = 1.0f + df * v_host * v_host;
+                    const float ql = 1.0f + df * vp * vp;
+                    const float decel = std::max(2.0f, mu * 9.8f * 0.5f * (qh + ql));
+                    float coef = std::max(c.p.brake_coef.host(), 1.0f / (2.0f * decel));
+                    coef *= std::max(0.5f, 1.0f - std::sin(lp.slope));
+                    const float adj = std::max(0.1f, 1.0f + float(lp.brake_adjust) * 0.01f);
+                    float needed = (v_host + vp) * (v_host - vp) * coef * adj;
+                    if (kb_host > 1.0f) needed /= kb_host;
+                    if (!pace_.solo && (d.control == 1 || d.control == 2)) {
+                        needed += float(near_[d.car].chain);
+                    }
+                    const float excess = needed - dist_along;
+                    if (excess > worst_excess) {
+                        worst_excess = excess;
+                        worst_dist = needed;
+                        worst_to = dist_along;
+                        worst_v = vp;
+                    }
+                }
+            }
+            dist_along += std::max(0.0f, lp.length);
+            idx = (idx + 1) % count;
+        }
+        if (worst_excess >= 0.0f) {
+            d.mode = d.mode ? 4 : 3;
+            d.status = 2;
+            if (worst_dist > d.brake_dist) {
+                d.brake_dist = worst_dist;
+                d.brake_to = worst_to;
+            }
+            d.enhanced_target_v = worst_v;
+            const float denom = std::max(worst_to * 0.25f, 8.0f);
+            d.enhanced_brake_ratio = std::clamp(0.25f + 0.75f * (worst_excess / denom), 0.25f, 1.0f);
+        } else if (worst_excess > -25.0f && d.status == 0) {
+            d.status = 1;
         }
     }
     // The event's throttle share as a share of the full-throttle torque.
@@ -1369,7 +1446,9 @@ void Field::contact(size_t a, size_t b, F gap, F rate) {
 // height + 5 m of each other) marks the zone cells and the contacts; then each car's follow count.
 void Field::proximity() {
     const size_t n = near_.size();
-    for (Near& z : near_) z.contact = F(), z.zone = {}, z.gap_left = z.gap_right = F(1000.0f), z.chain = 0, z.threat = -1, z.threat_gap = F::raw(0x447A0000), z.threat_rate = F::raw(0xC47A0000);
+    for (Near& z : near_) z.contact = F(), z.zone = {}, z.gap_left = z.gap_right = F(1000.0f), z.chain = 0, z.blue_flag = false, z.threat = -1, z.threat_gap = F::raw(0x447A0000), z.threat_rate = F::raw(0xC47A0000);
+    const bool enhanced = pace_.ai_mode == AiMode::Enhanced;
+    const float lap_len = lines_.lap();
     for (size_t i = 0; i < n; ++i)
         for (size_t j = i + 1; j < n; ++j) {
             const ex::Car &a = session_->record(i), &b = session_->record(j);
@@ -1390,6 +1469,15 @@ void Field::proximity() {
             if ((a.x535 & 0x10) != (b.x535 & 0x10)) {
                 apart();
                 continue;
+            }
+            // Milestone 3: cheap wrapped course-distance culling for dense grids (>6 cars) before 3D sqrt/dot products.
+            if (enhanced && lap_len > 100.0f) {
+                float ds = std::fabs(session_->state(j).course_v - session_->state(i).course_v);
+                if (ds > lap_len * 0.5f) ds = lap_len - ds;
+                if (ds > 110.0f) {
+                    apart();
+                    continue;
+                }
             }
             const F dx = b.pos.x - a.pos.x, dy = b.pos.y - a.pos.y, dz = b.pos.z - a.pos.z;
             const F dist = gt3r::ee::sqrt(dx * dx + dy * dy + dz * dz);
@@ -1413,6 +1501,12 @@ void Field::proximity() {
             const F ab = a.p.body_front + b.p.body_rear, ba = a.p.body_rear + b.p.body_front;
             zones(near_[i], dist, ua, va, ab, ba, w);
             zones(near_[j], dist, ub, vb, ba, ab, w);
+            if (enhanced && dist.host() < 35.0f) {
+                const int lap_i = session_->state(i).lap;
+                const int lap_j = session_->state(j).lap;
+                if (lap_j > lap_i && ua.host() < 0.0f) near_[i].blue_flag = true;
+                else if (lap_i > lap_j && ub.host() < 0.0f) near_[j].blue_flag = true;
+            }
             F gap, rate;
             // (SCPS-17001 v1.05's phase 0x3ED338: the contacts only of cars less than 50 m apart)
             if (pace_.contact && !(session_->japan() && !(dist < F::raw(0x42480000)))) {
@@ -1437,6 +1531,10 @@ void Field::proximity() {
 void Field::traffic(Driver& d) {
     Near& z = near_[d.car];
     if (d.cooldown > 0) d.cooldown = s16(u16(d.cooldown) - 1);
+    if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_lane_hold > 0) {
+        --d.enhanced_lane_hold;
+        if (d.enhanced_lane_hold == 0) d.enhanced_pass_car = -1;
+    }
     if (d.line == CourseLines::kPitStop) return;
     int lanes = 1;
     const ex::Car& c = session_->record(d.car);
@@ -1458,12 +1556,30 @@ void Field::traffic(Driver& d) {
         if (const int l2 = lines_.left(L); l2 >= 0) L = l2;
         if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
         int pick = -1;
-        if (d.next_kind == 1) pick = L >= 0 ? L : (R >= 0 && d.status != 4) ? R : -1;
-        else if (d.next_kind == 2) pick = R >= 0 ? R : (L >= 0 && d.status != 3) ? L : -1;
-        else pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        if (pace_.ai_mode == AiMode::Enhanced) {
+            // Milestone 2: verify target side is clear before committing to an overtake.
+            const bool left_clear = L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            const bool want_left = d.next_kind == 1 || (d.next_kind == 0 && d.status != 3);
+            if (want_left) {
+                if (left_clear && d.status != 3) pick = L;
+                else if (right_clear && d.status != 4) pick = R;
+            } else {
+                if (right_clear && d.status != 4) pick = R;
+                else if (left_clear && d.status != 3) pick = L;
+            }
+        } else {
+            if (d.next_kind == 1) pick = L >= 0 ? L : (R >= 0 && d.status != 4) ? R : -1;
+            else if (d.next_kind == 2) pick = R >= 0 ? R : (L >= 0 && d.status != 3) ? L : -1;
+            else pick = (L >= 0 && d.status != 3) ? L : (R >= 0 && d.status != 4) ? R : -1;
+        }
         if (pick >= 0) {
             request_line(d, pick, false);
             d.cooldown = 180;
+            if (pace_.ai_mode == AiMode::Enhanced) {
+                d.enhanced_lane_hold = 150; // ~2.5 s hysteresis at 60 Hz
+                d.enhanced_pass_car = z.follow;
+            }
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 2, session_->record(d.car).speed);
             cn = F();
         }
@@ -1472,7 +1588,28 @@ void Field::traffic(Driver& d) {
     if (lanes == 0) return;
     const int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
                        gt3r::s8(z.zone[kLeft]);
-    if (around == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, false);
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        // Blue flag: lapped car yields cleanly to a clear passing line when a faster leader approaches.
+        if (z.blue_flag && d.line == CourseLines::kMain && d.enhanced_lane_hold == 0 && d.cooldown == 0 && d.state == 0 && d.status == 0) {
+            int L = lines_.left(d.line), R = lines_.right(d.line);
+            const bool left_clear = L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            int yield = right_clear ? R : (left_clear ? L : -1);
+            if (yield >= 0) {
+                request_line(d, yield, false);
+                d.cooldown = 180;
+                d.enhanced_lane_hold = 120;
+                return;
+            }
+        }
+        const int rear_sides = gt3r::s8(z.zone[kRearLeft]) + gt3r::s8(z.zone[kRearRight]);
+        if (around == 0 && rear_sides == 0 && d.enhanced_lane_hold == 0 && d.line != CourseLines::kMain) {
+            request_line(d, CourseLines::kMain, false);
+            d.enhanced_lane_hold = 60;
+        }
+    } else {
+        if (around == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, false);
+    }
 }
 
 // ---- the decision (0x465078) -------------------------------------------------------------------------------------
@@ -1577,7 +1714,13 @@ void Field::decide(Driver& d) {
             F lim;
             if (t.grip_hi <= a) lim = F();
             else if (t.grip_lo < a) lim = (t.grip_hi - a) / (t.grip_hi - t.grip_lo);
-            else lim = t.offset_limit;
+            else {
+                lim = t.offset_limit;
+                if (pace_.ai_mode == AiMode::Enhanced && (z.gap_left < k::two || z.gap_right < k::two)) {
+                    const F dyn_lim(std::max(t.offset_limit.host(), 1.25f));
+                    lim = dyn_lim;
+                }
+            }
             if (o < -lim) o = -lim;
             else if (lim < o) o = lim;
         }
@@ -1778,6 +1921,11 @@ void Field::decide(Driver& d) {
         }
         if (!(d.arc_ticks < 6001)) d.arc_ticks = 6000;
         d.throttle = d.throttle * scale;
+        if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_brake_ratio > 0.0f && d.status == 2 && d.kind == 0 && d.state == 0) {
+            const float cur_b = d.brake.host();
+            if (d.enhanced_brake_ratio > cur_b) d.brake = F(d.enhanced_brake_ratio);
+            if (d.enhanced_brake_ratio > 0.1f) d.throttle = F();
+        }
         int rank = ranks_[d.car];
         session_->rank(d.car, rank);
         if (5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);
@@ -1823,7 +1971,63 @@ void Field::decide(Driver& d) {
 void Field::rubber_band() {
     const Cars& cars = *session_;
     const size_t n = cars.size();
-    if (!band_.on || n == 0) return;
+    if (n == 0) return;
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        const float rb = std::clamp(pace_.ai_rubberband_scale, 0.0f, 1.0f);
+        if (rb <= 0.0f) {
+            for (size_t i = 0; i < n; ++i) scale_[i] = kOne;
+            return;
+        }
+        if (!band_.on) return;
+        if (order_.size() < n) order_.resize(n);
+        for (size_t i = 0; i < n; ++i) order_[size_t(std::clamp(ranks_[i], 1, int(n))) - 1] = i;
+        size_t ref = n;
+        for (size_t pos = 0; pos < n && ref == n; ++pos)
+            if (!drivers_[order_[pos]] || drivers_[order_[pos]]->control != 2) ref = order_[pos];
+        if (ref == n) ref = 0;
+        const F lap(lines_.lap()), one = kOne, rb_f(rb);
+        const F eff_fast = band_.fast * rb_f, eff_slow = band_.slow * rb_f;
+        auto scale_enh = [&](size_t r, size_t car, F prev) {
+            F s = one;
+            if (!cars.finished(car)) {
+                int laps = cars.state(r).lap - cars.state(car).lap;
+                F gap = course_s(r) - course_s(car);
+                if (laps > 0) {
+                    if (gap < F()) --laps, gap = gap + lap;
+                } else if (laps < 0 && F() < gap) ++laps, gap = gap - lap;
+                if (laps > 0 || (laps == 0 && F() < gap)) {
+                    if (eff_fast != F() && !(session_->record(car).x535 & 0x10)) {
+                        if (laps > 0 || band_.fast_full <= gap) s = eff_fast + one;
+                        else if (band_.fast_start < gap) s = eff_fast * ((gap - band_.fast_start) / (band_.fast_full - band_.fast_start)) + one;
+                    }
+                } else if (eff_slow != F()) {
+                    const F g = -gap;
+                    if (-laps > 0 || band_.slow_full <= g) s = one - eff_slow;
+                    else if (band_.slow_start < g) s = one - eff_slow * ((g - band_.slow_start) / (band_.slow_full - band_.slow_start));
+                }
+            }
+            s = s * prev;
+            if (F::raw(0x3FA66666) < s) s = F::raw(0x3FA66666);
+            scale_[car] = rb < 1.0f ? s : (s * band_.global);
+            return s;
+        };
+        const int r = std::clamp(ranks_[ref], 1, int(n));
+        if (band_.mode == 1) {
+            for (size_t i = 0; i < n; ++i)
+                if (i != ref) scale_enh(ref, i, one);
+        } else if (band_.mode == 2) {
+            for (int i = 0; i < r - 1; ++i) scale_enh(order_[size_t(i + 1)], order_[size_t(i)], one);
+            for (int i = r; i < int(n); ++i) scale_enh(order_[size_t(i - 1)], order_[size_t(i)], one);
+        } else if (band_.mode == 0) {
+            const int j = r - 1;
+            F s = one;
+            for (int i = j; i > 0; --i) s = scale_enh(order_[size_t(i)], order_[size_t(i - 1)], s);
+            s = one;
+            for (int i = j; i < int(n) - 1; ++i) s = scale_enh(order_[size_t(i)], order_[size_t(i + 1)], s);
+        }
+        return;
+    }
+    if (!band_.on) return;
     std::vector<size_t> order(n);
     for (size_t i = 0; i < n; ++i) order[size_t(std::clamp(ranks_[i], 1, int(n))) - 1] = i;
     size_t ref = n;
@@ -1976,6 +2180,25 @@ void Field::begin_step(bool near_pass) {
     rubber_band();
     // (Prologue's: the session's phase 14 leaves them in the records)
     if (near_pass && !prologue_) proximity();
+    // Optional realistic DNF roll once per lap crossing per AI car (disabled by default).
+    if (pace_.ai_mode == AiMode::Enhanced && pace_.ai_dnf && pace_.ai_dnf_chance_per_lap > 0.0f) {
+        const float chance = std::clamp(pace_.ai_dnf_chance_per_lap, 0.0f, 0.25f);
+        for (auto& dp : drivers_) {
+            if (!dp) continue;
+            Driver& d = *dp;
+            if (d.control != 2 || d.kind != 0 || session_->finished(d.car)) continue;
+            const int lap = session_->state(d.car).lap;
+            if (lap > d.enhanced_last_lap) {
+                d.enhanced_last_lap = lap;
+                if (lap >= 1) {
+                    if (d.enhanced_dnf_rng == 0) d.enhanced_dnf_rng = u32((d.index + 1) * 2654435761u) ^ u32(clock_ + 17u);
+                    d.enhanced_dnf_rng = d.enhanced_dnf_rng * 1664525u + 1013904223u;
+                    const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
+                    if (roll < chance) finish(d.car, 1); // coast down & retire cleanly
+                }
+            }
+        }
+    }
 }
 
 void Field::end_step() {

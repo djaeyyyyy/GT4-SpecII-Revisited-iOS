@@ -663,7 +663,9 @@ void RaceWorld::build_simulation() {
                 // whose row's +0x14 is 0, a loose course and in a run alone, 0x3F7058 a training's and a mission's); a run
                 // without laps (practice, a free run) runs on the free-run conductor, whose rule block holds 0 there (the
                 // original's Practice state); an endurance race of a time limit has no laps and counts it.
-                entries[i].fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0) &&
+                const bool event_fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0);
+                const bool want_fuel = setup_.fuel_use >= 0 ? (setup_.fuel_use != 0) : event_fuel;
+                entries[i].fuel = want_fuel &&
                                   setup_.conductor == race::Conductor::Other &&
                                   !setup_.pace.solo && race::course_start(*app_.db(), setup_.course).fuel;
             }
@@ -709,7 +711,8 @@ void RaceWorld::build_simulation() {
                 u8 rule_block[0x80] = {};
                 const std::array<u8, 9> wear = net::lan_wear(program, setup_.lan_wear);
                 std::copy(wear.begin(), wear.end(), rule_block + 0x2C);
-                session_->set_wear_rules(rule_block, false, program);
+                const bool second_on = setup_.custom_wear_second && setup_.lan_wear > 0 && !session_->loose();
+                session_->set_wear_rules(rule_block, second_on, program);
                 net::lan_boost(program, setup_.lan_boost, setup_.pace);
             }
             // The computer drivers: every car but the player's (his too when he watches).
@@ -1876,7 +1879,17 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
                 amount = std::max(0.0f, ws.slip - 0.6f) * 1.25f;
                 if (surface != 0) amount = std::max(amount, std::min(0.25f, speed / 120.0f) * (w >= 2 ? 1.0f : 0.5f));
             }
-            m.smoke.emit(contact, surface, amount, light, (w & 1) != 0);
+            if (effect_settings_.use_thick_original_spray() && amount > 0.0f) {
+                // Lightweight Original+ smoke: thicker emission + 1 slight lateral puff, zero volumetric shader cost.
+                const float boosted = std::min(1.8f, amount * 1.65f);
+                m.smoke.emit(contact, surface, boosted, light, (w & 1) != 0);
+                if (amount > 0.12f) {
+                    const RVec side_off = cright * ((w & 1) != 0 ? 0.14f : -0.14f);
+                    m.smoke.emit(contact + side_off, surface, boosted * 0.85f, light, (w & 1) == 0);
+                }
+            } else {
+                m.smoke.emit(contact, surface, amount, light, (w & 1) != 0);
+            }
             if (want_vol_spray) {
                 const float cs = std::cos(ws.steer), sn = std::sin(ws.steer);
                 const RVec wfwd = cfwd * cs + cright * sn;

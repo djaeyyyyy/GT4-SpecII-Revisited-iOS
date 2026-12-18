@@ -538,6 +538,12 @@ struct RaceStart {
     std::map<std::string, std::variant<s32, float, std::string>> options;
     // Each entry's start place (0 the front) by the entry's number, 0 the player's (Quick race's custom race); empty: the race's own.
     std::vector<int> grid_slots;
+    // Optional tire wear & AI overrides for Custom Quick Race (-1 / -1.0f = default).
+    int tire_wear = -1;
+    int fuel_use = -1;           // -1 default, 0 off, 1 on (Custom Quick Race fuel burn & refueling)
+    int ai_mode = -1;          // -1 default (Original), 0 Original, 1 Enhanced
+    float ai_rubberband = -1.0f; // -1 default, 0.0 Off, 0.5 Half, 1.0 Full (Enhanced mode)
+    int ai_dnf = -1;           // -1 default (Off), 0 Off, 1 On (Enhanced mode)
 };
 std::unique_ptr<Screen> make_race_screen(App& app, const RaceStart& start);
 // Settings -> Cameras: the camera editor (engine app/camera_editor.h) over a moment of a race on the course and with the car of

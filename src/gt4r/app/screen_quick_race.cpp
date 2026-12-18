@@ -50,7 +50,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <random>
 #include <set>
+#include <unordered_map>
 
 namespace gt4r {
 
@@ -117,6 +119,12 @@ struct CustomRace {
     std::string name; // a saved race's ("" : not saved)
     std::string course;
     int laps = 2, place = -1; // the player's start place (0 the front; -1 the back)
+    bool tire_wear = false;   // optional tire wear & AI pit stops in Custom Race
+    bool fuel_use = false;    // optional fuel consumption & refueling in Custom Race
+    bool ai_enhanced = false; // false = Original (PS2 exact), true = Enhanced
+    int ai_rubberband = 2;    // 0 = Off, 1 = 50%, 2 = Full (Enhanced mode)
+    bool ai_dnf = false;      // optional rare mechanical DNF (Enhanced mode)
+    int grid_class = 0;       // 0 Matched, 1 Endurance, 2 JGTC, 3 Road Only, 4 Open
     PickedCar car;
     std::vector<PickedCar> opponents;
 
@@ -132,6 +140,12 @@ struct CustomRace {
         name = get("name"), course = get("course");
         if (const std::string v = get("laps"); !v.empty()) laps = std::clamp(std::atoi(v.c_str()), 1, kMaxLaps);
         if (const std::string v = get("place"); !v.empty()) place = std::atoi(v.c_str());
+        if (const std::string v = get("tire_wear"); !v.empty()) tire_wear = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("fuel_use"); !v.empty()) fuel_use = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("ai_enhanced"); !v.empty()) ai_enhanced = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("ai_rubberband"); !v.empty()) ai_rubberband = std::clamp(std::atoi(v.c_str()), 0, 2);
+        if (const std::string v = get("ai_dnf"); !v.empty()) ai_dnf = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("grid_class"); !v.empty()) grid_class = std::clamp(std::atoi(v.c_str()), 0, 4);
         car = parse(get("car"));
         opponents.clear();
         const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, gt3r::net::kMaxRaceCars - 1);
@@ -139,7 +153,9 @@ struct CustomRace {
     }
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
         cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));
-        cfg.set(section, "place", std::to_string(place)), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
+        cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0"), cfg.set(section, "fuel_use", fuel_use ? "1" : "0");
+        cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
+        cfg.set(section, "ai_dnf", ai_dnf ? "1" : "0"), cfg.set(section, "grid_class", std::to_string(std::clamp(grid_class, 0, 4))), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
         cfg.set(section, "opponents", std::to_string(opponents.size()));
         for (size_t k = 0; k < opponents.size(); ++k) cfg.set(section, "opponent" + std::to_string(k + 1), opponents[k].label + ":" + std::to_string(opponents[k].paint));
     }
@@ -550,9 +566,224 @@ private:
                 error_ = "Arcade draws no opponents for this car: choose them one by one.";
                 return;
             }
-            std::vector<PickedCar> out = drawn;
-            for (size_t k = out.size(); k < size_t(count) && k < custom_.opponents.size(); ++k) out.push_back(custom_.opponents[k]);
-            while (int(out.size()) < count) out.push_back(drawn[out.size() % drawn.size()]);
+            // Shuffle ALL opponent slots (1..count, covering grid 1..32) with realistic grid rules:
+            // - at most 2 cars per manufacturer in the race (including the player's car)
+            // - at most 1 opponent identical to the player's car (so max 2 identical cars total)
+            // - honors CustomRace::grid_class (Matched, Endurance, JGTC, Road Only, Open)
+            static u64 s_shuffle_seq = 0;
+            std::random_device rd;
+            std::mt19937 rng(rd() ^ u32(++s_shuffle_seq * 2654435761u));
+
+            auto lower_str = [](std::string s) {
+                for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                return s;
+            };
+            auto has_any = [](const std::string& hay, std::initializer_list<const char*> keys) {
+                for (const char* k : keys)
+                    if (hay.find(k) != std::string::npos) return true;
+                return false;
+            };
+            auto maker_of = [&](const std::string& label) -> std::string {
+                if (const CarCatalog::Car* info = cars_->find(label)) {
+                    if (!info->maker_key.empty()) return info->maker_key;
+                    if (!info->maker.empty()) return info->maker;
+                }
+                return label;
+            };
+            auto is_race_car = [&](const CarCatalog::Car& c) {
+                const std::string n = lower_str(c.name);
+                return has_any(n, {"race car", "lm race", "lm edition", "jgtc", "gt500", "gt300",
+                                   "touring", "dtm", "rally car", "gts-r", "gt-r lm", "speed 8",
+                                   "r89c", "r92cp", "787b", "sauber", "c9", "905", "minolta",
+                                   "gt-one", "ts020", "pescarolo", "courage", "v12 lmr", "formula",
+                                   "super gt", "stock car", "race modified"});
+            };
+            auto is_prototype = [&](const CarCatalog::Car& c) {
+                const std::string n = lower_str(c.name);
+                if (has_any(n, {"formula", "f1", "polyphony", "rally car"})) return false;
+                return has_any(n, {"lmp", "le mans", "r8 ", "r8(", "audi r8 race", "r89c", "r92cp",
+                                   "787b", "sauber", "c9", "905", "minolta", "gt-one", "ts020",
+                                   "pescarolo", "courage", "speed 8", "v12 lmr", "esperante gtr",
+                                   "zonda lm", "gt lm", "ford gt lm", "xjr-9", "xjr9", "r390 gt1",
+                                   "clk-gtr", "clk gtr", "c60", "c65", "judd", "race car (lm",
+                                   "lm race car", "lm edition"}) ||
+                       (c.price >= 1500000u && is_race_car(c) && !has_any(n, {"jgtc", "gt500", "gt300", "dtm", "touring"}));
+            };
+            auto is_tuner_or_gt = [&](const CarCatalog::Car& c) {
+                const std::string n = lower_str(c.name);
+                if (is_prototype(c) || has_any(n, {"formula", "rally car"})) return false;
+                return has_any(n, {"jgtc", "gt500", "gt300", "touring", "dtm", "gts-r", "gts",
+                                   "nismo", "spoon", "trd", "mine's", "mines", "hks", "amuse",
+                                   "ruf", "tom's", "toms", "blitz", "mugen", "re amemiya",
+                                   "opera", "trial", "gt-r concept", "gt3", "gt2", "gt1",
+                                   "race car", "super touring", "cup car", "challenge", "stradale"});
+            };
+            auto is_jgtc_gt500 = [&](const CarCatalog::Car& c) {
+                const std::string n = lower_str(c.name);
+                if (!has_any(n, {"jgtc", "gt500", "takata", "castrol", "calsonic", "xanavi",
+                                 "woodone", "cerumo", "esso ultraflo", "loctite", "pennzoil",
+                                 "motul", "mobil 1", "arta nsx", "raybrig", "epson", "g'zox",
+                                 "denso", "au cerumo", "nomad diablo"}))
+                    return false;
+                if (has_any(n, {"gt300", "mr-s", "celica", "s2000", "impreza", "silvia",
+                                "garaiya", "vemac", "cusco", "wedssport", "autobacs", "asl",
+                                "re amemiya", "asparadrink", "rx-7"}))
+                    return false;
+                return has_any(n, {"nsx", "supra", "skyline", "gt-r", "fairlady", "350z", "diablo", "viper", "gt500"}) ||
+                       c.price >= 450000u;
+            };
+            auto is_jgtc_gt300 = [&](const CarCatalog::Car& c) {
+                const std::string n = lower_str(c.name);
+                if (is_jgtc_gt500(c)) return false;
+                return has_any(n, {"gt300", "garaiya", "vemac", "cusco", "wedssport", "asparadrink",
+                                   "autobacs mr", "superautobacs", "re amemiya", "fd3s", "s15"}) ||
+                       (has_any(n, {"jgtc"}) && has_any(n, {"mr-s", "celica", "s2000", "rx-7", "impreza", "silvia", "mrs"}));
+            };
+            auto pick_paint = [&](const std::string& label, int avoid_paint) -> int {
+                const auto& ps = cars_->paints(label);
+                if (ps.empty() || ps.size() == 1) return 0;
+                std::uniform_int_distribution<int> dist(0, int(ps.size()) - 1);
+                int p = dist(rng);
+                if (p == avoid_paint) p = (p + 1) % int(ps.size());
+                return p;
+            };
+
+            std::unordered_map<std::string, int> maker_count;
+            std::unordered_map<std::string, int> label_count;
+            const std::string player_label = custom_.car.label;
+            const CarCatalog::Car* player_car = cars_->find(player_label);
+            maker_count[maker_of(player_label)] = 1;
+            label_count[player_label] = 1;
+
+            auto try_add = [&](std::vector<PickedCar>& out, const PickedCar& cand, bool strict_maker, int max_non_player_dup) -> bool {
+                if (int(out.size()) >= count || cand.label.empty()) return false;
+                const std::string mk = maker_of(cand.label);
+                const bool is_player_model = (cand.label == player_label);
+                if (is_player_model && label_count[cand.label] >= 2) return false;
+                if (!is_player_model && label_count[cand.label] >= max_non_player_dup) return false;
+                if (strict_maker && maker_count[mk] >= 2) return false;
+                PickedCar chosen = cand;
+                if (is_player_model && chosen.paint == custom_.car.paint) chosen.paint = pick_paint(chosen.label, custom_.car.paint);
+                out.push_back(chosen);
+                ++maker_count[mk];
+                ++label_count[cand.label];
+                return true;
+            };
+
+            auto fill_bucket = [&](std::vector<PickedCar>& out, int target_size,
+                                   const std::vector<const CarCatalog::Car*>& primary,
+                                   const std::vector<const CarCatalog::Car*>& fallback) {
+                for (const CarCatalog::Car* car : primary) {
+                    if (int(out.size()) >= target_size) return;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
+                }
+                for (const CarCatalog::Car* car : fallback) {
+                    if (int(out.size()) >= target_size) return;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
+                }
+                for (const CarCatalog::Car* car : primary) {
+                    if (int(out.size()) >= target_size) return;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
+                }
+                for (const CarCatalog::Car* car : fallback) {
+                    if (int(out.size()) >= target_size) return;
+                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
+                }
+            };
+
+            std::vector<PickedCar> out;
+            out.reserve(size_t(count));
+            const int gcls = std::clamp(custom_.grid_class, 0, 4);
+
+            if (gcls == 1 || gcls == 2) {
+                // Multi-class real-world grids:
+                // - Endurance (1): ~50% Prototype (front) + ~50% GT / Tuned (back)
+                // - JGTC      (2): ~50% GT500     (front) + ~50% GT300      (back)
+                std::vector<const CarCatalog::Car*> group_a, group_b, other_race;
+                for (const CarCatalog::Car& car : cars_->cars()) {
+                    if (gcls == 1) {
+                        if (is_prototype(car)) group_a.push_back(&car);
+                        else if (is_tuner_or_gt(car)) group_b.push_back(&car);
+                        else if (is_race_car(car)) other_race.push_back(&car);
+                    } else {
+                        if (is_jgtc_gt500(car)) group_a.push_back(&car);
+                        else if (is_jgtc_gt300(car)) group_b.push_back(&car);
+                        else if (is_tuner_or_gt(car)) other_race.push_back(&car);
+                    }
+                }
+                std::shuffle(group_a.begin(), group_a.end(), rng);
+                std::shuffle(group_b.begin(), group_b.end(), rng);
+                std::shuffle(other_race.begin(), other_race.end(), rng);
+
+                const int want_a = (count + 1) / 2;
+                std::vector<PickedCar> grid_a, grid_b;
+                grid_a.reserve(size_t(want_a));
+                grid_b.reserve(size_t(count - want_a));
+                fill_bucket(grid_a, want_a, group_a, other_race);
+                fill_bucket(grid_b, count - int(grid_a.size()), group_b, other_race);
+                // Place faster class (Prototype / GT500) ahead of slower class (GT / Tuned / GT300).
+                out.insert(out.end(), grid_a.begin(), grid_a.end());
+                out.insert(out.end(), grid_b.begin(), grid_b.end());
+            } else {
+                // Matched (0), Road Only (3), Open (4)
+                const bool match_era_and_class = (gcls == 0 || gcls == 3);
+                const bool player_is_race = player_car ? is_race_car(*player_car) : false;
+                const int player_year = player_car ? player_car->year : 0;
+
+                // Pass 1: Arcade's level-matched opponents (shuffled), respecting class filter.
+                std::shuffle(drawn.begin(), drawn.end(), rng);
+                for (const PickedCar& d : drawn) {
+                    if (const CarCatalog::Car* dc = cars_->find(d.label)) {
+                        if (gcls == 3 && is_race_car(*dc)) continue;
+                        if (gcls == 0 && player_is_race != is_race_car(*dc)) continue;
+                    }
+                    try_add(out, d, true, 1);
+                }
+
+                if (int(out.size()) < count) {
+                    u32 ref_price = player_car ? player_car->price : 0;
+                    if (ref_price == 0 && !drawn.empty()) {
+                        u64 sum = 0;
+                        int n = 0;
+                        for (const PickedCar& d : drawn)
+                            if (const CarCatalog::Car* dc = cars_->find(d.label); dc && dc->price > 0) sum += dc->price, ++n;
+                        if (n > 0) ref_price = u32(sum / u64(n));
+                    }
+
+                    std::vector<const CarCatalog::Car*> tight_pool, class_pool, rest_pool;
+                    for (const CarCatalog::Car& car : cars_->cars()) {
+                        const bool race = is_race_car(car);
+                        if (gcls == 3 && race) continue;
+                        const bool same_kind = !match_era_and_class || gcls == 3 || (race == player_is_race);
+                        const bool close_price = ref_price == 0 || car.price == 0 ||
+                                                 (car.price >= ref_price * 55 / 100 && car.price <= ref_price * 175 / 100);
+                        const bool close_era = player_year == 0 || car.year == 0 || std::abs(car.year - player_year) <= 8;
+                        if (same_kind && close_price && close_era) tight_pool.push_back(&car);
+                        else if (same_kind && (close_price || close_era)) class_pool.push_back(&car);
+                        else rest_pool.push_back(&car);
+                    }
+                    std::shuffle(tight_pool.begin(), tight_pool.end(), rng);
+                    std::shuffle(class_pool.begin(), class_pool.end(), rng);
+                    std::shuffle(rest_pool.begin(), rest_pool.end(), rng);
+
+                    if (gcls == 4) {
+                        rest_pool.insert(rest_pool.end(), tight_pool.begin(), tight_pool.end());
+                        rest_pool.insert(rest_pool.end(), class_pool.begin(), class_pool.end());
+                        std::shuffle(rest_pool.begin(), rest_pool.end(), rng);
+                        fill_bucket(out, count, rest_pool, {});
+                    } else {
+                        for (const CarCatalog::Car* car : tight_pool) {
+                            if (int(out.size()) >= count) break;
+                            try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
+                        }
+                        fill_bucket(out, count, class_pool, rest_pool);
+                    }
+                }
+            }
+            while (int(out.size()) < count) {
+                const PickedCar& d = drawn[out.size() % drawn.size()];
+                out.push_back({d.label, pick_paint(d.label, d.label == player_label ? custom_.car.paint : -1)});
+            }
             custom_.opponents = out;
         } catch (const std::exception& e) {
             error_ = std::string("Arcade's draw failed: ") + e.what();
@@ -577,6 +808,11 @@ private:
             go_ = [this] { pick(-1); };
         });
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
+        r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
+        r.choice("Fuel use", {"Off", "On"}, custom_.fuel_use ? 1 : 0, [this](size_t i) { custom_.fuel_use = i == 1, keep_custom(); });
+        r.choice("AI mode", {"Original", "Enhanced"}, custom_.ai_enhanced ? 1 : 0, [this](size_t i) { custom_.ai_enhanced = i == 1, keep_custom(); });
+        r.choice("AI rubber-band", {"Off", "50%", "Full"}, size_t(std::clamp(custom_.ai_rubberband, 0, 2)), [this](size_t i) { custom_.ai_rubberband = int(i), keep_custom(); });
+        r.choice("AI mechanical DNF", {"Off", "On"}, custom_.ai_dnf ? 1 : 0, [this](size_t i) { custom_.ai_dnf = i == 1, keep_custom(); });
         const int most = field_size(custom_.course) - 1;
         if (most <= 0) {
             r.info("Opponents", "none on this course");
@@ -597,6 +833,10 @@ private:
             r.choice("Your place", places, size_t(mine), [this, cars](size_t i) { custom_.place = int(i) == cars - 1 ? -1 : int(i), keep_custom(); });
             std::vector<std::string> levels;
             for (int v = -10; v <= 10; ++v) levels.push_back(v > 0 ? "+" + std::to_string(v) : std::to_string(v));
+            r.choice("Grid class", {"Matched", "Endurance", "JGTC", "Road Only", "Open"}, size_t(std::clamp(custom_.grid_class, 0, 4)), [this](size_t i) {
+                custom_.grid_class = int(i);
+                fill_like_arcade(int(custom_.opponents.size())), keep_custom();
+            });
             PageRow& fill = r.choice("Fill the grid like Arcade", levels, size_t(std::clamp(fill_level_, -10, 10) + 10), [this](size_t i) { fill_level_ = int(i) - 10, keep(); });
             fill.press = [this] { go_ = [this] { fill_like_arcade(int(custom_.opponents.size())), keep_custom(); }; };
             fill.press_hint = "draw the opponents at this level";
@@ -716,6 +956,11 @@ private:
             s.menus = rt.get(), s.sequence = "single_race";
             custom_.place = std::min(custom_.place, n);
             s.grid_slots = custom_.grid_slots();
+            s.tire_wear = custom_.tire_wear ? 1 : 0;
+            s.fuel_use = custom_.fuel_use ? 1 : 0;
+            s.ai_mode = custom_.ai_enhanced ? 1 : 0;
+            s.ai_rubberband = custom_.ai_rubberband == 0 ? 0.0f : custom_.ai_rubberband == 1 ? 0.5f : 1.0f;
+            s.ai_dnf = custom_.ai_dnf ? 1 : 0;
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
             std::unique_ptr<Screen> race = make_race_screen(app, s);
             race_menus_ = std::move(rt);
