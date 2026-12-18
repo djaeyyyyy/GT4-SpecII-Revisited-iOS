@@ -89,6 +89,8 @@ struct Field::Driver {
     float enhanced_target_v = 0.0f;
     s16 enhanced_lane_hold = 0; // hysteresis ticks before returning to kMain
     int enhanced_pass_car = -1; // car currently being overtaken
+    int enhanced_last_lap = 0;  // last lap checked for occasional DNF
+    u32 enhanced_dnf_rng = 0;   // deterministic RNG state per driver for DNF rolls
 };
 
 struct Field::PrologueDrivers {
@@ -105,7 +107,8 @@ struct Field::Near {
     F gap_left{1000.0f}, gap_right{1000.0f}; // +0x58 / +0x5C
     F contact;                               // +0x44
     int follow = -1;                         // +0x51
-    int chain = 0;                           // +0x6A
+    int chain = 0;
+    bool blue_flag = false; // Enhanced mode: lapped car has a faster leader closing behind                           // +0x6A
     // The threat record (0x469888): the car closed on soonest, its gap and closing speed (+0x53 / +0x60 / +0x64).
     int threat = -1;
     F threat_gap{1000.0f}, threat_rate{-1000.0f};
@@ -1436,7 +1439,9 @@ void Field::contact(size_t a, size_t b, F gap, F rate) {
 // height + 5 m of each other) marks the zone cells and the contacts; then each car's follow count.
 void Field::proximity() {
     const size_t n = near_.size();
-    for (Near& z : near_) z.contact = F(), z.zone = {}, z.gap_left = z.gap_right = F(1000.0f), z.chain = 0, z.threat = -1, z.threat_gap = F::raw(0x447A0000), z.threat_rate = F::raw(0xC47A0000);
+    for (Near& z : near_) z.contact = F(), z.zone = {}, z.gap_left = z.gap_right = F(1000.0f), z.chain = 0, z.blue_flag = false, z.threat = -1, z.threat_gap = F::raw(0x447A0000), z.threat_rate = F::raw(0xC47A0000);
+    const bool enhanced = pace_.ai_mode == AiMode::Enhanced;
+    const float lap_len = lines_.lap();
     for (size_t i = 0; i < n; ++i)
         for (size_t j = i + 1; j < n; ++j) {
             const ex::Car &a = session_->record(i), &b = session_->record(j);
@@ -1457,6 +1462,15 @@ void Field::proximity() {
             if ((a.x535 & 0x10) != (b.x535 & 0x10)) {
                 apart();
                 continue;
+            }
+            // Milestone 3: cheap wrapped course-distance culling for dense grids (>6 cars) before 3D sqrt/dot products.
+            if (enhanced && lap_len > 100.0f) {
+                float ds = std::fabs(session_->state(j).course_v - session_->state(i).course_v);
+                if (ds > lap_len * 0.5f) ds = lap_len - ds;
+                if (ds > 110.0f) {
+                    apart();
+                    continue;
+                }
             }
             const F dx = b.pos.x - a.pos.x, dy = b.pos.y - a.pos.y, dz = b.pos.z - a.pos.z;
             const F dist = gt3r::ee::sqrt(dx * dx + dy * dy + dz * dz);
@@ -1480,6 +1494,12 @@ void Field::proximity() {
             const F ab = a.p.body_front + b.p.body_rear, ba = a.p.body_rear + b.p.body_front;
             zones(near_[i], dist, ua, va, ab, ba, w);
             zones(near_[j], dist, ub, vb, ba, ab, w);
+            if (enhanced && dist.host() < 35.0f) {
+                const int lap_i = session_->state(i).lap;
+                const int lap_j = session_->state(j).lap;
+                if (lap_j > lap_i && ua.host() < 0.0f) near_[i].blue_flag = true;
+                else if (lap_i > lap_j && ub.host() < 0.0f) near_[j].blue_flag = true;
+            }
             F gap, rate;
             // (SCPS-17001 v1.05's phase 0x3ED338: the contacts only of cars less than 50 m apart)
             if (pace_.contact && !(session_->japan() && !(dist < F::raw(0x42480000)))) {
@@ -1562,6 +1582,19 @@ void Field::traffic(Driver& d) {
     const int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
                        gt3r::s8(z.zone[kLeft]);
     if (pace_.ai_mode == AiMode::Enhanced) {
+        // Blue flag: lapped car yields cleanly to a clear passing line when a faster leader approaches.
+        if (z.blue_flag && d.line == CourseLines::kMain && d.enhanced_lane_hold == 0 && d.cooldown == 0 && d.state == 0 && d.status == 0) {
+            int L = lines_.left(d.line), R = lines_.right(d.line);
+            const bool left_clear = L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            int yield = right_clear ? R : (left_clear ? L : -1);
+            if (yield >= 0) {
+                request_line(d, yield, false);
+                d.cooldown = 180;
+                d.enhanced_lane_hold = 120;
+                return;
+            }
+        }
         const int rear_sides = gt3r::s8(z.zone[kRearLeft]) + gt3r::s8(z.zone[kRearRight]);
         if (around == 0 && rear_sides == 0 && d.enhanced_lane_hold == 0 && d.line != CourseLines::kMain) {
             request_line(d, CourseLines::kMain, false);
@@ -2140,6 +2173,25 @@ void Field::begin_step(bool near_pass) {
     rubber_band();
     // (Prologue's: the session's phase 14 leaves them in the records)
     if (near_pass && !prologue_) proximity();
+    // Optional realistic DNF roll once per lap crossing per AI car (disabled by default).
+    if (pace_.ai_mode == AiMode::Enhanced && pace_.ai_dnf && pace_.ai_dnf_chance_per_lap > 0.0f) {
+        const float chance = std::clamp(pace_.ai_dnf_chance_per_lap, 0.0f, 0.25f);
+        for (auto& dp : drivers_) {
+            if (!dp) continue;
+            Driver& d = *dp;
+            if (d.control != 2 || d.kind != 0 || session_->finished(d.car)) continue;
+            const int lap = session_->state(d.car).lap;
+            if (lap > d.enhanced_last_lap) {
+                d.enhanced_last_lap = lap;
+                if (lap >= 1) {
+                    if (d.enhanced_dnf_rng == 0) d.enhanced_dnf_rng = u32((d.index + 1) * 2654435761u) ^ u32(clock_ + 17u);
+                    d.enhanced_dnf_rng = d.enhanced_dnf_rng * 1664525u + 1013904223u;
+                    const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
+                    if (roll < chance) finish(d.car, 1); // coast down & retire cleanly
+                }
+            }
+        }
+    }
 }
 
 void Field::end_step() {

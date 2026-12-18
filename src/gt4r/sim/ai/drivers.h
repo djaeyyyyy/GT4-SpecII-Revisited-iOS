@@ -99,6 +99,8 @@ struct Pace {
     AiMode ai_mode = AiMode::Original;
     float ai_aggression = 0.5f;       // [0..1]: scales braking aggressiveness in Enhanced mode
     float ai_rubberband_scale = 1.0f; // [0..1]: 0 disables rubber-banding and EE 0.99999988 drift in Enhanced mode
+    bool ai_dnf = false;              // Enhanced mode only: occasional realistic mechanical retirements
+    float ai_dnf_chance_per_lap = 0.008f; // ~0.8% per AI car per lap (~45% chance of >=1 DNF in a 15-car, 5-lap race)
 };
 
 // What a driver did, for checks and tools.
