@@ -296,6 +296,11 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         // chase place's 8 degrees toward the car), then roll.
         const float yaw = (m.yaw + (look_back ? 180.0f : 0.0f)) * kPi / 180.0f, pitch = (look_back ? m.pitch : -m.pitch) * kPi / 180.0f;
         ahead = turn(ahead, up, -yaw), right = turn(right, up, -yaw);
+        if (mount == kInterior) {
+            // Turn the interior camera when swiping / looking aside, matching kInCar.
+            const float aside = side_ * kPi / 180.0f + (look_back ? 0.0f : look_);
+            ahead = turn(ahead, up, -aside), right = turn(right, up, -aside);
+        }
         ahead = turn(ahead, right, pitch), up = turn(up, right, pitch);
         const float roll = (look_back ? -m.roll : m.roll) * kPi / 180.0f;
         right = turn(right, ahead, roll), up = turn(up, ahead, roll);
