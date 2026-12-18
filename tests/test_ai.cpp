@@ -595,3 +595,33 @@ TEST(ai_enhanced_multistep_braking) {
     // Enhanced lookahead must see the hairpin beyond the gentle curve and enter braking early.
     CHECK(after.status >= 1);
 }
+
+TEST(ai_enhanced_overtake_no_zigzag) {
+    // Two cars on a straight: car 0 (Enhanced AI) closing rapidly on slow car 1 ahead.
+    // Ensure Enhanced AI commits to at most one overtake decision without oscillating/zig-zagging.
+    SyntheticCars cars(2);
+    cars.recs[0].speed = gt3r::ee::F(35.0f);
+    cars.recs[0].pos.x = gt3r::ee::F(0.0f);
+    cars.recs[0].pos.y = gt3r::ee::F(0.0f);
+    cars.states[0].course_v = 0.0f;
+
+    cars.recs[1].speed = gt3r::ee::F(15.0f);
+    cars.recs[1].pos.x = gt3r::ee::F(0.0f);
+    cars.recs[1].pos.y = gt3r::ee::F(4.0f); // 4 m straight ahead
+    cars.states[1].course_v = 4.0f;
+
+    const course::AiData data = make_sbend_ai_data();
+    const sim::Program program;
+    const size_t comp[1] = {0};
+
+    sim::ai::Pace pace;
+    pace.ai_mode = sim::ai::AiMode::Enhanced;
+    pace.ai_rubberband_scale = 0.0f;
+    sim::ai::Field field(cars, data, program, comp, pace);
+    field.set_clock(30000); // past the 5 s start traffic gate
+
+    std::vector<race::CarInput> in(2);
+    for (int step = 0; step < 90; ++step) field.drive(in);
+    // Must not zig-zag repeatedly during the 1.5 s overtake window.
+    CHECK(field.incidents(0).lane_changes <= 2);
+}
