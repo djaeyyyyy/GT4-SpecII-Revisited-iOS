@@ -45,9 +45,8 @@ constexpr ControlName kNames[] = {
     {"menu.r1", "R1"},                {"menu.select", "Select"},        {"menu.start", "Start"},
     {"drive.music", "Song buttons"},  {"drive.extra", "Nitrous"},
     {"drive.ghost", "Ghost"},         {"drive.line", "Racing line"},    {"drive.look", "Look back"},
-    {"drive.rear_zone", "Rear zone"},
 };
-constexpr const char* kRearZoneKey = "drive.rear_zone";
+constexpr const char* kRearZoneKey = "drive.look"; // single unified rear-view control: Button -> Zone -> Hide
 constexpr float kRzDefX = 0.50f, kRzDefY = 0.10f, kRzDefW = 0.36f, kRzDefH = 0.18f;
 constexpr float kRzMinW = 0.10f, kRzMaxW = 1.00f, kRzMinH = 0.06f, kRzMaxH = 0.60f;
 constexpr float kHandleHit = 14.0f;
@@ -95,7 +94,7 @@ public:
             std::string_view key = ctl_.key_at(e.wheel.mouse_x, e.wheel.mouse_y);
             if (!key.empty()) sel_ = key;
             if (!sel_.empty() && steps != 0) {
-                if (sel_ == kRearZoneKey) {
+                if (sel_ == kRearZoneKey && rz_on_) {
                     scale_rear_zone_by(steps > 0 ? 1.06f : (1.0f / 1.06f));
                 } else {
                     TouchPlacement p = cfg_.placement(sel_);
@@ -231,20 +230,52 @@ private:
         app.config().set("touch", "rear_zone_h", fmt(rz_h_));
     }
 
+    // Unified Look back mode: 0 = Button, 1 = Zone, 2 = Hide
+    int rear_mode() const {
+        if (rz_on_) return 1;
+        return cfg_.hidden(kRearZoneKey) ? 2 : 0;
+    }
+
+    const char* rear_mode_label() const {
+        const int m = rear_mode();
+        return m == 0 ? "Btn" : m == 1 ? "Zone" : "Hide";
+    }
+
+    void set_rear_mode(int mode) {
+        TouchPlacement lp = cfg_.placement(kRearZoneKey);
+        if (mode == 0) { // Button visible, zone off
+            rz_on_ = false;
+            lp.hidden = false;
+            lp.shown = cfg_.default_hidden(kRearZoneKey);
+        } else if (mode == 1) { // Zone active, button hidden
+            rz_on_ = true;
+            lp.hidden = !cfg_.default_hidden(kRearZoneKey);
+            lp.shown = false;
+        } else { // Hide both
+            rz_on_ = false;
+            lp.hidden = !cfg_.default_hidden(kRearZoneKey);
+            lp.shown = false;
+        }
+        cfg_.set_placement(kRearZoneKey, lp);
+        rz_dirty_ = true;
+        dirty_ = true;
+        rebuild();
+    }
+
     TouchRect rear_zone_rect() const {
         const TouchRect sc = ctl_.screen();
         return {sc.x + (rz_x_ - rz_w_ * 0.5f) * sc.w, sc.y + (rz_y_ - rz_h_ * 0.5f) * sc.h, rz_w_ * sc.w, rz_h_ * sc.h};
     }
 
     bool rear_zone_contains(float x, float y) const {
-        if (layout_ != TouchLayout::Driving) return false;
+        if (layout_ != TouchLayout::Driving || !rz_on_) return false;
         const TouchRect r = rear_zone_rect();
         return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
     }
 
     // Returns corner index: 0=TL, 1=TR, 2=BL, 3=BR, or -1 if none.
     int rear_zone_corner_at(float x, float y) const {
-        if (layout_ != TouchLayout::Driving || sel_ != kRearZoneKey) return -1;
+        if (layout_ != TouchLayout::Driving || !rz_on_ || sel_ != kRearZoneKey) return -1;
         const TouchRect r = rear_zone_rect();
         const float xs[4] = {r.x - 4, r.x + r.w + 4, r.x - 4, r.x + r.w + 4};
         const float ys[4] = {r.y - 4, r.y - 4, r.y + r.h + 4, r.y + r.h + 4};
@@ -294,7 +325,7 @@ private:
             if (!sel_.empty() && (mode_ == Mode::Press || mode_ == Mode::Move || mode_ == Mode::ResizeRear || mode_ == Mode::None)) {
                 mode_ = Mode::Pinch;
                 pinch_d0_ = std::max(spread(), 8.0f);
-                if (sel_ == kRearZoneKey) {
+                if (sel_ == kRearZoneKey && rz_on_) {
                     pinch_rz_w0_ = rz_w_;
                     pinch_rz_h0_ = rz_h_;
                 } else {
@@ -332,7 +363,7 @@ private:
         pressed_key_ = std::string(key);
         if (!key.empty()) {
             sel_ = std::string(key);
-            const TouchRect b = sel_ == kRearZoneKey ? rear_zone_rect() : ctl_.group_bounds(sel_);
+            const TouchRect b = (sel_ == kRearZoneKey && rz_on_) ? rear_zone_rect() : ctl_.group_bounds(sel_);
             grab_dx_ = b.x + b.w / 2 - pe.x, grab_dy_ = b.y + b.h / 2 - pe.y;
         }
     }
@@ -343,7 +374,7 @@ private:
         p->x = pe.x, p->y = pe.y;
         if (mode_ == Mode::Pinch && ptrs_.size() >= 2) {
             const float f = spread() / pinch_d0_;
-            if (sel_ == kRearZoneKey) {
+            if (sel_ == kRearZoneKey && rz_on_) {
                 rz_w_ = pinch_rz_w0_ * f;
                 rz_h_ = pinch_rz_h0_ * f;
                 clamp_rear_zone();
@@ -398,7 +429,7 @@ private:
         const TouchRect sc = ctl_.screen();
         snapped_ = std::fabs(cx - (sc.x + sc.w / 2)) < kSnap;
         if (snapped_) cx = sc.x + sc.w / 2;
-        if (sel_ == kRearZoneKey) {
+        if (sel_ == kRearZoneKey && rz_on_) {
             rz_x_ = (cx - sc.x) / sc.w;
             rz_y_ = (cy - sc.y) / sc.h;
             clamp_rear_zone();
@@ -442,17 +473,16 @@ private:
             break;
         case kDone: leave(app); break;
         case kSmaller:
-            if (sel_ == kRearZoneKey) scale_rear_zone_by(1.0f / 1.1f);
+            if (sel_ == kRearZoneKey && rz_on_) scale_rear_zone_by(1.0f / 1.1f);
             else p.scale = snap_scale(p.scale - kScaleStep), edit(p);
             break;
         case kBigger:
-            if (sel_ == kRearZoneKey) scale_rear_zone_by(1.1f);
+            if (sel_ == kRearZoneKey && rz_on_) scale_rear_zone_by(1.1f);
             else p.scale = snap_scale(p.scale + kScaleStep), edit(p);
             break;
         case kHide: {
             if (sel_ == kRearZoneKey) {
-                rz_on_ = !rz_on_;
-                rz_dirty_ = true;
+                set_rear_mode((rear_mode() + 1) % 3); // Button -> Zone -> Hide
                 break;
             }
             // A control hidden by default (the song buttons) is shown for good, and hidden again
@@ -464,8 +494,12 @@ private:
             break;
         }
         case kResetOne:
-            if (sel_ == kRearZoneKey) reset_rear_zone();
-            else edit(TouchPlacement{});
+            if (sel_ == kRearZoneKey) {
+                reset_rear_zone();
+                edit(TouchPlacement{});
+            } else {
+                edit(TouchPlacement{});
+            }
             break;
         }
     }
@@ -504,25 +538,18 @@ private:
     }
 
     void draw_rear_zone(Ui& ui, float dx, float dy) {
-        if (layout_ != TouchLayout::Driving) return;
+        if (layout_ != TouchLayout::Driving || !rz_on_) return;
         const TouchRect r = rear_zone_rect();
         const float x = r.x + dx, y = r.y + dy;
-        if (rz_on_) {
-            ui.fill_round(x, y, r.w, r.h, 6, Color{80, 170, 255, 42});
-            ui.frame_round(x, y, r.w, r.h, 6, 1.25f, Color{120, 200, 255, 175});
-        } else {
-            ui.fill_round(x, y, r.w, r.h, 6, Color{0, 0, 0, 50});
-            ui.frame_round(x, y, r.w, r.h, 6, 1.0f, Color{255, 255, 255, 75});
-        }
-        const std::string tag = rz_on_ ? "REAR ZONE" : "REAR ZONE (OFF)";
-        ui.text_center_in(x, r.w, std::floor(y + r.h * 0.5f - Ui::kChar * 0.5f), tag,
-                          rz_on_ ? Color{215, 240, 255, 220} : Color{255, 255, 255, 140});
+        ui.fill_round(x, y, r.w, r.h, 6, Color{80, 170, 255, 42});
+        ui.frame_round(x, y, r.w, r.h, 6, 1.25f, Color{120, 200, 255, 175});
+        ui.text_center_in(x, r.w, std::floor(y + r.h * 0.5f - Ui::kChar * 0.5f), "REAR ZONE", Color{215, 240, 255, 220});
     }
 
     void draw_hidden(Ui& ui, float dx, float dy) {
         std::vector<std::string_view> done;
         for (const TouchControls::Widget& wd : ctl_.widgets()) {
-            if (!wd.hidden) continue;
+            if (!wd.hidden || (rz_on_ && std::string_view(wd.key) == kRearZoneKey)) continue;
             const bool round = wd.shape == TouchControls::Widget::Shape::Circle;
             const float x = (round ? wd.x - wd.w : wd.x) + dx, y = (round ? wd.y - wd.h : wd.y) + dy;
             const float bw = round ? 2 * wd.w : wd.w, bh = round ? 2 * wd.h : wd.h;
@@ -537,7 +564,7 @@ private:
     }
 
     void draw_selection(Ui& ui, float dx, float dy) {
-        const bool is_rz = sel_ == kRearZoneKey;
+        const bool is_rz = (sel_ == kRearZoneKey && rz_on_);
         const TouchRect b = is_rz ? rear_zone_rect() : ctl_.group_bounds(sel_);
         if (b.w <= 0) return;
         const float x = b.x + dx - 4, y = b.y + dy - 4, w = b.w + 8, h = b.h + 8;
@@ -616,7 +643,7 @@ private:
         if (sel_.empty()) return;
         y += kRow + kPad, rx = panel_.right() - kPad;
         add(rx, 50, kResetOne, "Reset", false, true);
-        add(rx, 50, kHide, (sel_ == kRearZoneKey ? !rz_on_ : cfg_.hidden(sel_)) ? "Show" : "Hide", false, true);
+        add(rx, 50, kHide, sel_ == kRearZoneKey ? rear_mode_label() : (cfg_.hidden(sel_) ? "Show" : "Hide"), false, true);
         add(rx, 30, kBigger, "+", false, true);
         rx -= 42 + kGap; // the size between - and +
         add(rx, 30, kSmaller, "-", false, true);
@@ -657,7 +684,7 @@ private:
             if (b.id == kSmaller) x0 = b.r.right();
             if (b.id == kBigger) x1 = b.r.x;
         }
-        ui.text_center_in(x0 + dx, x1 - x0, ty, sel_ == kRearZoneKey ? rear_zone_size_label() : pct(cfg_.placement(sel_).scale), colors::kText);
+        ui.text_center_in(x0 + dx, x1 - x0, ty, (sel_ == kRearZoneKey && rz_on_) ? rear_zone_size_label() : pct(cfg_.placement(sel_).scale), colors::kText);
     }
 
     TouchConfig cfg_;   // the layout being edited (mode etc. as saved)

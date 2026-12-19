@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <set>
 
 namespace gt4r {
 
@@ -58,7 +59,9 @@ std::shared_ptr<CarCatalog> CarCatalog::of(App& app) {
         // (the database's American names where the menus' cannot be shown)
         std::map<std::string, std::string> american;
         for (const db::CarEntry& e : sdb->cars()) american[e.label] = e.name;
+        std::set<std::string> seen;
         for (const menu::SaveEditor::CarKind& k : c->impl_->editor->cars()) {
+            seen.insert(k.label);
             Car car{k.label, k.name, k.maker, k.maker_key, k.year, k.price};
             if (!can_show(car.name)) {
                 car.name = american[k.label].empty() ? k.label : american[k.label];
@@ -70,6 +73,18 @@ std::shared_ptr<CarCatalog> CarCatalog::of(App& app) {
                 if (!car.maker.empty()) car.maker[0] = char(std::toupper(static_cast<unsigned char>(car.maker[0])));
             }
             c->cars_.push_back(std::move(car));
+        }
+        // Include extra/bonus cars from the disc database (e.g. Spec II additions) not listed in boot scripts,
+        // as long as their 3D model actually exists on the disc so they can be driven in Custom Race.
+        for (const db::CarEntry& e : sdb->cars()) {
+            if (e.label.empty() || seen.count(e.label)) continue;
+            if (e.model.empty() || !vfs->exists("car/lod/" + e.model)) continue;
+            seen.insert(e.label);
+            std::string name = (!e.name.empty() && can_show(e.name)) ? e.name : e.label;
+            for (char& ch : name)
+                if (ch == '`') ch = '\'';
+            c->impl_->paint_count[e.label] = int(e.paints);
+            c->cars_.push_back({e.label, std::move(name), "Extra / Spec II", "extra", 0, 0});
         }
     } else {
         // Prologue's: the database's names in the disc's language as its menus show them (its American ones have gaps), no makers'

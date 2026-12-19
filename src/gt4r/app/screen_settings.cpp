@@ -621,11 +621,6 @@ private:
     }
 
     void render_gameplay_help(App& app, Ui& ui, const SDL_FRect& box) const {
-        ui.fill(box.x, box.y, box.w, box.h, Color{14, 18, 26, 210});
-        ui.fill(box.x, box.y, box.w, 1, colors::kDim);
-        ui.fill(box.x, box.y + box.h - 1, box.w, 1, colors::kDim);
-        ui.fill(box.x, box.y, 1, box.h, colors::kDim);
-        ui.fill(box.x + box.w - 1, box.y, 1, box.h, colors::kDim);
         const int sel = rows_.selected;
         const std::string label = (sel >= 0 && size_t(sel) < rows_.rows.size()) ? rows_.rows[size_t(sel)].label : std::string();
         std::string title = "AI SETTINGS";
