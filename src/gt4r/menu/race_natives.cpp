@@ -198,7 +198,11 @@ void install_race_natives(Runtime& rt, script::Module& menu) {
             o->property(n, [work, n] {
                 const s32 value = work().get(n);
                 if (n == "numberOfEntries") return number(std::min<s32>(value, 6));
-                if (n == "playerGridNumber") return number(std::min<s32>(value, 5));
+                if (n == "playerGridNumber") {
+                    const s32 vis = work().visible_player_slot;
+                    if (vis >= 0) return number(std::clamp<s32>(vis, 0, 5));
+                    return number(std::min<s32>(value, 5));
+                }
                 return number(value);
             }, [work, n](const Value& v) {
                 work().set(n, v.kind == Kind::Int ? v.i : v.kind == Kind::Float ? s32(v.f) : s32(v.truthy()));
@@ -215,7 +219,8 @@ void install_race_natives(Runtime& rt, script::Module& menu) {
         auto row = [work](Args a) -> const QuickRow* {
             s32 i = arg_int(a, 0, -1);
             const QuickWork& w = work();
-            if (i == 5 && w.get("playerGridNumber") > 5) i = w.get("playerGridNumber");
+            if (w.visible_slots.size() == 6 && i >= 0 && i < 6) i = w.visible_slots[size_t(i)];
+            else if (i == 5 && w.get("playerGridNumber") > 5) i = w.get("playerGridNumber");
             return i >= 0 && size_t(i) < w.rows.size() ? &w.rows[size_t(i)] : nullptr;
         };
         o->method("getGridCarName", [r, row](Vm& vm, const Value&, Args a) {
@@ -227,8 +232,9 @@ void install_race_natives(Runtime& rt, script::Module& menu) {
         for (int k = 0; k < 6; ++k)
             o->property("grid" + std::to_string(k + 1) + "CarName", [r, work, k] {
                 const QuickWork& w = work();
-                if (size_t(k) >= w.rows.size() || w.rows[size_t(k)].car.empty()) return text("");
-                const QuickRow& q = w.rows[size_t(k)];
+                const s32 idx = (w.visible_slots.size() == 6) ? w.visible_slots[size_t(k)] : s32(k);
+                if (idx < 0 || size_t(idx) >= w.rows.size() || w.rows[size_t(idx)].car.empty()) return text("");
+                const QuickRow& q = w.rows[size_t(idx)];
                 return text(r->vm().attribute(make_car_object(*r, q.car, q.paint), "short_name_no_year").to_string());
             });
         o->property("licenseCarName", [r, work]() {

@@ -34,6 +34,10 @@ struct QuickWork {
     std::string command = "COMMAND_NOTHING"; // selectedCommand: the last one the scripts chose
     std::vector<QuickRow> rows;
     std::string race_label, course_label;
+    // Optional 6-row viewport window into `rows` for scrollable grids (> 6 cars).
+    // Empty means original GT4 behavior (rows 0..5, player pinned to slot 5 if > 5).
+    std::vector<s32> visible_slots;
+    s32 visible_player_slot = -1;
     // The integer attributes by their names in the scripts (canReplay, cursorPosition, IsBSpec,
     // QuickTunePowerLevel, ...), with the program's defaults.
     std::map<std::string, s32> ints;
