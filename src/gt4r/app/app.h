@@ -545,6 +545,8 @@ struct RaceStart {
     int ai_tier = -1;          // -1 default (Exact), 0 Exact, 1 Normal, 2 Hard, 3 Aggressive, 4 Pro
     float ai_rubberband = -1.0f; // -1 default, 0.0 Off, 0.5 Half, 1.0 Full (Enhanced mode)
     int ai_dnf = -1;           // -1 default (Off), 0 Off, 1 On (Enhanced mode)
+    int weather = 0;           // 0 Original, 1 Clear, 2 Overcast, 3 Fog, 4 Light Rain, 5 Heavy Rain
+    int time_of_day = 0;       // 0 Original, 1 Morning, 2 Midday, 3 Sunset, 4 Night
 };
 std::unique_ptr<Screen> make_race_screen(App& app, const RaceStart& start);
 // Settings -> Cameras: the camera editor (engine app/camera_editor.h) over a moment of a race on the course and with the car of

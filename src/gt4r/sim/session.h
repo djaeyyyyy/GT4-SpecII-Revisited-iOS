@@ -280,6 +280,8 @@ public:
     float fuel_distance(size_t i) const { return gx_[i].drive.fuel.economy_distance.host(); }
     float fuel_used(size_t i) const { return gx_[i].drive.fuel.economy_used.host(); }
     void set_fuel(size_t i, gt3r::ee::F liters);
+    void set_wet_grip_scale(float scale) { wet_grip_scale_ = scale; }
+    float wet_grip_scale() const { return wet_grip_scale_; }
     float tread(size_t i, int wheel) const { return cars_[i].w[size_t(wheel)].wear.host(); }
     float wear_grip(size_t i, int wheel) const { return cars_[i].w[size_t(wheel)].wear_grip.host(); }
     const rules::WearRules& wear_rules() const { return tables_.wear; }
@@ -433,6 +435,7 @@ private:
     std::vector<rules::TireEmit> emits_;           // the last step's wheels' emits (0x3668F0)
     std::vector<std::optional<gt3r::sim::exact::Aids>> driver_aids_; // a computer driver's aid block per car
     std::vector<std::optional<std::array<gt3r::ee::F, 3>>> driver_grip_; // and its grip by tire class
+    float wet_grip_scale_ = 1.0f; // optional Custom Race weather grip multiplier (1.0 = exact PS2 parity)
     rules::AidRace aid_race_;
     rules::NearPairs pairs_; // phase 14's tables of the cars' pairs
     rules::MoodTables mood_tables_;

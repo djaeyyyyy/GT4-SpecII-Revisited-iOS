@@ -98,6 +98,7 @@ struct Pace {
     u8 start_look = 0;
     // Enhanced AI options (default Original keeps PS2 parity untouched).
     AiMode ai_mode = AiMode::Original;
+    float wet_grip = 1.0f; // 1.0 dry/original, 0.88 light rain, 0.78 heavy rain
     float ai_aggression = 0.5f;       // [0..1]: scales braking aggressiveness in Enhanced mode
     float ai_rubberband_scale = 1.0f; // [0..1]: 0 disables rubber-banding and EE 0.99999988 drift in Enhanced mode
     bool ai_dnf = false;              // Enhanced mode only: occasional realistic mechanical retirements
