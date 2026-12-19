@@ -833,23 +833,26 @@ void RaceHud::Impl::draw_top(const HudState& s) {
         const DisplayRect at = draw_at("position_base", *p, kNeutral, o);
         const int place = std::clamp(s.place, 0, 99);
         const std::string place_str = std::to_string(place);
-        const float cx = at.x + at.w / 2 - 1;
+        const float cx = at.x + at.w * 0.5f - (place < 10 ? 1.0f : 0.0f);
         const float cy = at.y + at.h - 19;
         if (s.show_position_total && s.total_cars > 0) {
-            const FontSpec f_big = font("FC_26", place >= 10 ? 78.0f : 92.0f);
-            const FontSpec f_sub = font("FC_26", 46.0f);
+            const FontSpec f_big = font("FC_26", place >= 10 ? 74.0f : 92.0f);
+            const FontSpec f_sub = font("FC_26", 44.0f);
             const std::string total_str = "/" + std::to_string(std::clamp(s.total_cars, 1, 99));
-            const float w_big = text_width(f_big, place_str);
-            const float w_sub = text_width(f_sub, total_str);
-            const float total_w = w_big + w_sub + 1.0f;
-            const float squeeze = (at.w > 8.0f && total_w > at.w - 4.0f) ? (at.w - 4.0f) / total_w : 1.0f;
-            const float start_x = cx - (total_w * squeeze) * 0.5f;
+            const float raw_big = text_width(f_big, place_str);
+            const float raw_sub = text_width(f_sub, total_str);
+            const float raw_total = raw_big + raw_sub + 1.0f;
+            const float squeeze = (at.w > 8.0f && raw_total > at.w - 6.0f) ? (at.w - 6.0f) / raw_total : 1.0f;
+            const float w_big = layout_line(f_big, place_str, squeeze).width;
+            const float w_sub = layout_line(f_sub, total_str, squeeze).width;
+            const float total_w = w_big + w_sub + 1.0f * squeeze;
+            const float start_x = cx - total_w * 0.5f;
             draw_text(f_big, start_x, cy, kMiddleOfLine, kTextGray, o, place_str, squeeze);
-            draw_text(f_sub, start_x + (w_big + 1.0f) * squeeze, cy + 4.0f, kMiddleOfLine, kTextGray, o * 0.85f, total_str, squeeze);
+            draw_text(f_sub, start_x + w_big + 1.0f * squeeze, cy + 4.0f, kMiddleOfLine, kTextGray, o * 0.85f, total_str, squeeze);
         } else {
-            const FontSpec f = font("FC_26", place >= 10 ? 78.0f : 100.0f);
+            const FontSpec f = font("FC_26", place >= 10 ? 74.0f : 100.0f);
             const float w = text_width(f, place_str);
-            const float squeeze = (place >= 10 && at.w > 8.0f && w > at.w - 4.0f) ? (at.w - 4.0f) / w : 1.0f;
+            const float squeeze = (place >= 10 && at.w > 8.0f && w > at.w - 6.0f) ? (at.w - 6.0f) / w : 1.0f;
             draw_text(f, cx + (place == 1 ? 4.0f : 0.0f), cy, kCentered | kMiddleOfLine, kTextGray, o, place_str, squeeze);
         }
     }
