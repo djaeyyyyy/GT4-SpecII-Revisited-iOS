@@ -846,6 +846,20 @@ F Field::braking(Driver& d) {
             avg_wear = ws * 0.25f;
         }
         const float wear_brake_mul = avg_wear < 0.88f ? std::max(0.72f, avg_wear / 0.88f) : 1.0f;
+        // Careful Lap 1 / Turn 1: slightly wider braking margin during opening seconds on dense fields.
+        const bool lap1_caution = clock_ < (3u * 60u * 30u);
+        float wall_brake_mul = lap1_caution ? 0.90f : 1.0f;
+        // Wall-closure braking assist: check 1 lookahead point along forward vector using O(1) wall_cells_ grid.
+        if (c.speed.host() > 12.0f) {
+            const race::CarState& st = session_->state(d.car);
+            const float look_d = std::clamp(c.speed.host() * 1.15f, 16.0f, 52.0f);
+            const Vec3 ahead_pt{st.position.x + st.forward.x * look_d, st.position.y, st.position.z + st.forward.z * look_d};
+            RoadGround::WallHit wh;
+            if (session_->ground().nearest_wall(ahead_pt, 3.2f, wh)) {
+                const float facing = -(st.forward.x * wh.normal.x + st.forward.z * wh.normal.z);
+                if (facing > 0.35f && d.status != 0) wall_brake_mul *= 0.80f;
+            }
+        }
         const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul);
         const LinePoint& first_pt = pts[size_t(bp)];
         float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
@@ -859,7 +873,7 @@ F Field::braking(Driver& d) {
                 if (vp < v_host) {
                     const u8 surf = u8(lp.surface % 24);
                     const TireView rf = tire_view(*session_, tables_.known, d.car, d.lay, d.lay_raw[0xC], surf);
-                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host() * std::clamp(avg_wear, 0.5f, 1.0f);
+                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host() * std::clamp(avg_wear, 0.5f, 1.0f) * wall_brake_mul;
                     if (mu < 0.2f) mu = 0.2f;
                     const float df = d.p.downforce.host();
                     const float qh = 1.0f + df * v_host * v_host;
@@ -1598,9 +1612,22 @@ void Field::traffic(Driver& d) {
         if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
         int pick = -1;
         if (pace_.ai_mode == AiMode::Enhanced) {
-            // Milestone 2: verify target side is clear before committing to an overtake.
-            const bool left_clear = L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
-            const bool right_clear = R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            // Milestone 2 + Wall Awareness + Anti-Divebomb: verify target side is clear of BOTH cars and guard rails,
+            // and avoid late divebomb lunges inside hard braking zones (status == 2).
+            const float half_w = c.p.body_width.host() * 0.5f;
+            const float wall_reach = half_w + 1.4f;
+            bool left_wall = false, right_wall = false;
+            {
+                const race::CarState& st = session_->state(d.car);
+                const Vec3 pos_l{st.position.x - st.right.x * 1.6f, st.position.y, st.position.z - st.right.z * 1.6f};
+                const Vec3 pos_r{st.position.x + st.right.x * 1.6f, st.position.y, st.position.z + st.right.z * 1.6f};
+                RoadGround::WallHit wh;
+                if (session_->ground().nearest_wall(pos_l, wall_reach, wh)) left_wall = true;
+                if (session_->ground().nearest_wall(pos_r, wall_reach, wh)) right_wall = true;
+            }
+            const bool divebomb_block = (d.status == 2 && z.zone[kFront] != 0);
+            const bool left_clear = !divebomb_block && !left_wall && L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = !divebomb_block && !right_wall && R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
             const bool want_left = d.next_kind == 1 || (d.next_kind == 0 && d.status != 3);
             if (want_left) {
                 if (left_clear && d.status != 3) pick = L;
@@ -1746,6 +1773,19 @@ void Field::decide(Driver& d) {
                 else if (z.gap_left < kSoftGap) a = (kSoftGap - z.gap_left) * kPush + a;
                 if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
                 else if (z.gap_right < kSoftGap) a = a - (kSoftGap - z.gap_right) * kPush;
+                // Soft guard rail repulsion: nudge gently away from close side walls.
+                const race::CarState& st = session_->state(d.car);
+                const Vec3 cog{st.position.x, st.position.y, st.position.z};
+                RoadGround::WallHit wh;
+                if (session_->ground().nearest_wall(cog, 2.2f, wh)) {
+                    const float dist = std::hypot(cog.x - wh.point.x, cog.z - wh.point.z);
+                    if (dist < 2.2f) {
+                        const float side_dot = wh.normal.x * st.right.x + wh.normal.z * st.right.z;
+                        const float push = (2.2f - dist) * 0.40f;
+                        if (side_dot > 0.25f) a = a + F(push);
+                        else if (side_dot < -0.25f) a = a - F(push);
+                    }
+                }
             } else {
                 if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
                 if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
