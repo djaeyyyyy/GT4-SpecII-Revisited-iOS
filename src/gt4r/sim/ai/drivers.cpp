@@ -89,8 +89,9 @@ struct Field::Driver {
     // Enhanced AI state (unused when Pace::ai_mode == AiMode::Original).
     float enhanced_brake_ratio = 0.0f;
     float enhanced_target_v = 0.0f;
-    s16 enhanced_lane_hold = 0; // hysteresis ticks before returning to kMain
-    int enhanced_pass_car = -1; // car currently being overtaken
+    s16 enhanced_lane_hold = 0;  // hysteresis ticks before returning to kMain
+    s16 enhanced_pass_timer = 0; // ticks elapsed during active overtake (for abort/backoff)
+    int enhanced_pass_car = -1;  // car currently being overtaken
     int enhanced_last_lap = 0;  // last lap checked for occasional DNF
     u32 enhanced_dnf_rng = 0;   // deterministic RNG state per driver for DNF rolls
 };
@@ -1545,9 +1546,35 @@ void Field::proximity() {
 void Field::traffic(Driver& d) {
     Near& z = near_[d.car];
     if (d.cooldown > 0) d.cooldown = s16(u16(d.cooldown) - 1);
-    if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_lane_hold > 0) {
-        --d.enhanced_lane_hold;
-        if (d.enhanced_lane_hold == 0) d.enhanced_pass_car = -1;
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        if (d.enhanced_lane_hold > 0) {
+            --d.enhanced_lane_hold;
+            if (d.enhanced_lane_hold == 0) {
+                d.enhanced_pass_car = -1;
+                d.enhanced_pass_timer = 0;
+            }
+        }
+        // Spatial Awareness (Phase 2): overtake abort / backoff if blocked or stalled in a corner.
+        if (d.enhanced_pass_car >= 0 && d.line != CourseLines::kMain && d.state == 0) {
+            ++d.enhanced_pass_timer;
+            const bool front_blocked = z.zone[kFront] != 0 || F(0.25f) < z.contact;
+            const bool tight_corner = (d.status == 3 || d.status == 4 || d.status == 2);
+            const bool stalled = d.enhanced_pass_timer > 210; // ~3.5 s at 60 Hz without completing pass
+            const bool squeezed = (z.gap_left < F(1.55f) && z.gap_right < F(1.55f));
+            if ((front_blocked && (tight_corner || squeezed)) || (stalled && front_blocked)) {
+                d.throttle = d.throttle * F(0.86f);
+                const bool main_side_open = (z.zone[kLeft] == 0 && z.zone[kRight] == 0);
+                if (main_side_open && d.cooldown <= 60) {
+                    request_line(d, CourseLines::kMain, false);
+                    d.cooldown = 120;
+                    d.enhanced_lane_hold = 60;
+                    d.enhanced_pass_car = -1;
+                    d.enhanced_pass_timer = 0;
+                }
+            }
+        } else if (d.line == CourseLines::kMain) {
+            d.enhanced_pass_timer = 0;
+        }
     }
     if (d.line == CourseLines::kPitStop) return;
     int lanes = 1;
@@ -1593,6 +1620,7 @@ void Field::traffic(Driver& d) {
             if (pace_.ai_mode == AiMode::Enhanced) {
                 d.enhanced_lane_hold = 150; // ~2.5 s hysteresis at 60 Hz
                 d.enhanced_pass_car = z.follow;
+                d.enhanced_pass_timer = 0;
             }
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 2, session_->record(d.car).speed);
             cn = F();
@@ -1709,8 +1737,19 @@ void Field::decide(Driver& d) {
         }
         if ((t.offset_flags & 2) && d.line != CourseLines::kPitStop) {
             F a;
-            if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
-            if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
+            if (pace_.ai_mode == AiMode::Enhanced) {
+                // Spatial Awareness (Phase 2): wider soft cushion (2.6 m) so AI gives clean side-by-side room,
+                // naturally canceling out to stay centered when cars are close on both sides.
+                const F kSoftGap(2.6f);
+                const F kPush(0.35f);
+                if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
+                else if (z.gap_left < kSoftGap) a = (kSoftGap - z.gap_left) * kPush + a;
+                if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
+                else if (z.gap_right < kSoftGap) a = a - (kSoftGap - z.gap_right) * kPush;
+            } else {
+                if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
+                if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
+            }
             o = o + a;
         }
         if (!session_->loose() && (t.offset_flags & 4) && (d.mode == 0 || d.status == 0)) {
@@ -1730,7 +1769,7 @@ void Field::decide(Driver& d) {
             else if (t.grip_lo < a) lim = (t.grip_hi - a) / (t.grip_hi - t.grip_lo);
             else {
                 lim = t.offset_limit;
-                if (pace_.ai_mode == AiMode::Enhanced && (z.gap_left < k::two || z.gap_right < k::two)) {
+                if (pace_.ai_mode == AiMode::Enhanced && (z.gap_left < F(2.6f) || z.gap_right < F(2.6f))) {
                     const F dyn_lim(std::max(t.offset_limit.host(), 1.25f));
                     lim = dyn_lim;
                 }
@@ -1738,7 +1777,15 @@ void Field::decide(Driver& d) {
             if (o < -lim) o = -lim;
             else if (lim < o) o = lim;
         }
-        const F step = t.offset_rate * c.dt, cur = d.offset;
+        const F base_step = t.offset_rate * c.dt, cur = d.offset;
+        // Smooth lateral offset easing in Enhanced mode: quick away from imminent proximity, gentle returning to line.
+        F step = base_step;
+        if (pace_.ai_mode == AiMode::Enhanced) {
+            const bool urgent = z.gap_left < F(1.8f) || z.gap_right < F(1.8f);
+            const bool returning = (F() < cur && o < cur) || (cur < F() && o > cur);
+            if (!urgent && returning) step = base_step * F(0.60f);
+            else if (urgent) step = base_step * F(1.25f);
+        }
         if (cur < o) {
             const F nx = cur + step;
             d.offset = o < nx ? o : nx;
