@@ -30,6 +30,7 @@ struct HudState {
     bool stepless = false;            // a stepless gearbox: forward "C"
     bool driver_view = false;         // the car's own views' panel (in-car, roof, bumper), else the small one
     int place = 1;                    // 1 the leader
+    int total_cars = 0;               // field size shown when show_position_total is enabled
     int lap = 1, laps = 0;            // the lap being driven; the race's laps (0: no count)
     bool no_lap = false;              // no lap count at all
     s64 lap_ms = -1, best_ms = -1, last_ms = -1;
@@ -122,7 +123,7 @@ struct HudState {
     int split = 0, half = 0;
     bool event_gap_lead = false; // the gap is a lead (blue), not behind (red)
     // The display's parts the options leave on (race_display_*).
-    bool show_map = true, show_time = true, show_lap = true, show_position = true, show_meter = true, show_car_name = true, show_g_meter = true;
+    bool show_map = true, show_time = true, show_lap = true, show_position = true, show_position_total = false, show_meter = true, show_car_name = true, show_g_meter = true;
     // The steering display (RaceSteeringDisplay): the player's steering, -1 full left .. 1 full right; none when it is off. It
     // takes the G meter's place and puts the small panel on in every view.
     std::optional<float> steering;

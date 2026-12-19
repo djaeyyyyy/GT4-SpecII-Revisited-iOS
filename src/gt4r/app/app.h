@@ -483,9 +483,9 @@ class GameOptions;
 enum class ControlsSection { Top, Wheel, Rumble, Steering };
 std::unique_ptr<Screen> make_controls_screen(App& app, int player = 0, bool to_game = false, ControlsSection section = ControlsSection::Top,
                                              std::shared_ptr<GameOptions> options = nullptr);
-// The app's settings (screen_settings.cpp), from a page on (0 Display: kDisplayPage, 1 Audio, 2 Controls, 3 Views & replays,
-// 4 Disc & saves, 5 Mods: kModsPage).
-constexpr int kDisplayPage = 0, kDiscPage = 4, kModsPage = 5;
+// The app's settings (screen_settings.cpp), from a page on (0 Display: kDisplayPage, 1 Audio, 2 Controls, 3 Gameplay,
+// 4 Views & replays, 5 Disc & saves, 6 Mods: kModsPage).
+constexpr int kDisplayPage = 0, kGameplayPage = 3, kDiscPage = 5, kModsPage = 6;
 std::unique_ptr<Screen> make_settings_screen(App& app, int page = 0, const std::string& install = {});
 // Settings > Controls > Touch screen > Layout: the on-screen controls placed, sized and hidden (screen_touch_editor.cpp).
 std::unique_ptr<Screen> make_touch_editor_screen();
@@ -542,6 +542,7 @@ struct RaceStart {
     int tire_wear = -1;
     int fuel_use = -1;           // -1 default, 0 off, 1 on (Custom Quick Race fuel burn & refueling)
     int ai_mode = -1;          // -1 default (Original), 0 Original, 1 Enhanced
+    int ai_tier = -1;          // -1 default (Exact), 0 Exact, 1 Normal, 2 Hard, 3 Aggressive, 4 Pro
     float ai_rubberband = -1.0f; // -1 default, 0.0 Off, 0.5 Half, 1.0 Full (Enhanced mode)
     int ai_dnf = -1;           // -1 default (Off), 0 Off, 1 On (Enhanced mode)
 };

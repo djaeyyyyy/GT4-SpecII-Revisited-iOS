@@ -93,7 +93,7 @@ private:
 
 class SettingsScreen : public Screen {
 public:
-    enum Page { kDisplay, kAudio, kControls, kViews, kDisc, kMods, kPages };
+    enum Page { kDisplay, kAudio, kControls, kGameplay, kViews, kDisc, kMods, kPages };
     static_assert(int(kDisplay) == kDisplayPage && int(kMods) == kModsPage && int(kDisc) == kDiscPage);
 
     SettingsScreen(App& app, int page, std::string install) : scripted_(app.scripted()), page_(std::clamp(page, 0, int(kPages) - 1)), install_(std::move(install)) {}
@@ -163,7 +163,7 @@ public:
             return keys_.draw(ui, typed_text_);
         }
         page_header(app, ui, "SETTINGS", "GT4 SpecII Revisited " GT4R_VERSION);
-        static constexpr const char* kNames[kPages] = {"Display", "Audio", "Controls", "Views & replays", "Disc & saves", "Mods"};
+        static constexpr const char* kNames[kPages] = {"Display", "Audio", "Controls", "Gameplay", "Views & replays", "Disc & saves", "Mods"};
         float x = 20;
         for (int i = 0; i < kPages; ++i) {
             tabs_[i] = {x, 25, ui.tab_width(kNames[i]), 17};
@@ -172,7 +172,12 @@ public:
         }
         if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
             ui.text(30, 150, "No mods are installed.", colors::kDim);
-        rows_.render(ui, {20, 48, 600, 17 * 16 + 1}, !on_tabs_);
+        if (page_ == kGameplay) {
+            rows_.render(ui, {20, 48, 372, 17 * 16 + 1}, !on_tabs_);
+            render_gameplay_help(app, ui, {402, 48, 218, 17 * 16 + 1});
+        } else {
+            rows_.render(ui, {20, 48, 600, 17 * 16 + 1}, !on_tabs_);
+        }
         if (naming_) ui.text(24, 327, Ui::elide("Type its name, then Enter: " + typed_text_ + "_", 590), colors::kAccent);
         else if (!message_.empty()) ui.text(24, 327, Ui::elide(message_, 590), message_bad_ ? colors::kBad : colors::kGood);
         std::string hint = on_tabs_ ? std::string("{Left/Right}: page") : rows_.hint();
@@ -225,6 +230,7 @@ private:
         case kDisplay: return display(app), vr_display_rows(app, rows_); // (a headset's build: its rows first)
         case kAudio: return song_list_ ? song_list(app) : audio(app);
         case kControls: return controls(app);
+        case kGameplay: return gameplay(app);
         case kViews: return views(app);
         case kDisc: return disc(app);
         default: return mod_.empty() ? mods(app) : mod(app);
@@ -591,6 +597,86 @@ private:
                 input::save_config(a->input(), a->config());
                 a->save_config();
             });
+        }
+    }
+
+    // --- Gameplay (global AI settings with safety guards in screen_race.cpp) ---
+
+    void gameplay(App& app) {
+        rows_.heading("Computer drivers (offline races)");
+        config_row(app, "AI mode", "ai", "ai_mode",
+                   {{"original", "Original"}, {"enhanced", "Enhanced"}}, "original");
+        config_row(app, "AI difficulty", "ai", "ai_tier",
+                   {{"exact", "Exact"}, {"normal", "Normal"}, {"hard", "Hard"}, {"aggressive", "Aggressive"}, {"pro", "Pro"}}, "exact");
+        config_row(app, "AI rubber-band", "ai", "ai_rubberband",
+                   {{"0", "Off"}, {"0.5", "50%"}, {"1", "Full"}}, "1");
+        config_row(app, "AI mechanical DNF", "ai", "ai_dnf",
+                   {{"off", "Off"}, {"on", "On"}}, "off");
+        rows_.heading("Race HUD");
+        config_row(app, "Position HUD", "hud", "position_style",
+                   {{"number", "Number only"}, {"with_total", "With grid total (1/32)"}}, "number");
+        rows_.heading("Protected modes");
+        rows_.info("Online / Replay / Demo", "Always Original + Exact");
+        rows_.info("License / Mission / Solo", "Always Original + Exact");
+    }
+
+    void render_gameplay_help(App& app, Ui& ui, const SDL_FRect& box) const {
+        const int sel = rows_.selected;
+        const std::string label = (sel >= 0 && size_t(sel) < rows_.rows.size()) ? rows_.rows[size_t(sel)].label : std::string();
+        std::string title = "AI SETTINGS";
+        std::string body;
+        const std::string mode = app.config().get("ai", "ai_mode").value_or("original");
+        const std::string tier = app.config().get("ai", "ai_tier").value_or("exact");
+        if (label == "AI mode") {
+            title = "AI MODE";
+            if (mode == "enhanced") {
+                body = "Enhanced AI adds multi-segment braking lookahead, tire wear drop-off, smoother overtaking with lane-hold hysteresis, blue-flag yielding on laps, and faster grid culling for large fields.";
+            } else {
+                body = "Original preserves the exact PS2 Gran Turismo 4 AI behavior for braking, racing line, overtaking, and rubber-banding. Use this for pure classic parity.";
+            }
+        } else if (label == "AI difficulty") {
+            title = "AI DIFFICULTY";
+            if (tier == "normal") {
+                body = "Normal: Earlier braking, safer cornering margin, gentle pedals, and a wider skill spread across the grid.";
+            } else if (tier == "hard") {
+                body = "Hard: Uses the car's natural pace with cleaner braking and smoother throttle exits.";
+            } else if (tier == "aggressive") {
+                body = "Aggressive: Late, hard braking closer to the grip limit with higher driver variance.";
+            } else if (tier == "pro") {
+                body = "Pro: Near-limit cornering, long trail braking into the apex, tightest field spread, and rubber-banding forced OFF.";
+            } else {
+                body = "Exact: Default PS2 GT4 driver tuning and pedal control with zero tier modification.";
+            }
+        } else if (label == "AI rubber-band") {
+            title = "AI RUBBER-BAND";
+            body = "Controls artificial catch-up speed scaling in Enhanced mode. Off keeps pace 100% honest; 50% softens catch-up; Full keeps default GT4 strength. Overridden when AI difficulty is Pro.";
+        } else if (label == "AI mechanical DNF") {
+            title = "AI MECHANICAL DNF";
+            body = "Enables rare, realistic AI mechanical retirements (~0.8% chance per AI car per lap) in Enhanced mode so not every race finishes with an identical field.";
+        } else if (label == "Position HUD") {
+            title = "POSITION HUD";
+            const std::string style = app.config().get("hud", "position_style").value_or("number");
+            if (style == "with_total") {
+                body = "With grid total: Shows your position followed by a smaller total field count (e.g. 1/32) so it stays compact on screen.";
+            } else {
+                body = "Number only: Classic GT4 position display supporting full grids up to 32 cars without capping at 9.";
+            }
+        } else {
+            body = "Global AI settings apply to Arcade, Custom Race, and offline GT Mode races. Online, Replay, Demo, License, Mission, and Solo runs always stay Original + Exact.";
+        }
+        ui.text(box.x + 10, box.y + 10, title, colors::kAccent);
+        float y = box.y + 28;
+        for (const std::string& line : Ui::wrap(body, box.w - 20)) {
+            ui.text(box.x + 10, y, line, colors::kText);
+            y += 14;
+        }
+        if (label == "AI mode" || label == "AI difficulty") {
+            y += 8;
+            const std::string tip = "Applies automatically to all offline races. Protected modes stay PS2-exact.";
+            for (const std::string& line : Ui::wrap(tip, box.w - 20)) {
+                ui.text(box.x + 10, y, line, colors::kDim);
+                y += 13;
+            }
         }
     }
 

@@ -6,6 +6,7 @@
 #include "gt4r/disc/disc.h"
 #include "gt4r/formats/course/ai_line_course.h"
 #include "gt4r/sim/exact_bridge.h"
+#include "gt4r/sim/ai/tier.h"
 #include "gt4r/sim/rules_build.h"
 #include "sim/exact/tick.h"
 
@@ -69,6 +70,7 @@ struct Field::Driver {
     bool reverse = false;
     u16 shift_lock = 0;
     float applied_throttle = 0;
+    PedalState pedals;      // (tier.h) the pedals as a tier last output them; unused by AiTier::Exact
     // Checks.
     Incidents inc;
     bool was_wall = false, was_car = false, was_off = false;
@@ -87,10 +89,19 @@ struct Field::Driver {
     // Enhanced AI state (unused when Pace::ai_mode == AiMode::Original).
     float enhanced_brake_ratio = 0.0f;
     float enhanced_target_v = 0.0f;
-    s16 enhanced_lane_hold = 0; // hysteresis ticks before returning to kMain
-    int enhanced_pass_car = -1; // car currently being overtaken
+    s16 enhanced_lane_hold = 0;  // hysteresis ticks before returning to kMain
+    s16 enhanced_pass_timer = 0; // ticks elapsed during active overtake (for abort/backoff)
+    int enhanced_pass_car = -1;  // car currently being overtaken
     int enhanced_last_lap = 0;  // last lap checked for occasional DNF
     u32 enhanced_dnf_rng = 0;   // deterministic RNG state per driver for DNF rolls
+    // Per-driver troublesome-corner memory (fixed-size, zero heap allocation, AiMode::Enhanced only).
+    static constexpr int kTroubleSlots = 6;
+    float trouble_s[kTroubleSlots] = {};
+    u8 trouble_hits[kTroubleSlots] = {};
+    u8 trouble_count = 0;
+    u8 trouble_next = 0;
+    int trouble_last_lap = -1;
+    float last_trouble_s = -1000.0f;
 };
 
 struct Field::PrologueDrivers {
@@ -288,6 +299,7 @@ void Field::setup(Driver& d) {
     if (brk != 100) d.brake_mult = d.brake_mult * (int_f(brk) * kHundredth);
     if (cs != 100) d.corner_mult = d.corner_mult * (int_f(cs) * kHundredth);
     if (off) d.p.corner_offset = d.p.corner_offset + int_f(off) * kPerKmh;
+    if (pace_.tier != AiTier::Exact && d.control == 2) tune(d.p, pace_.tier, d.index); // (tier.h; never for Exact)
     // The pace level (0x3F1890): a computer driver's starting level, passing allowed but in a run alone.
     {
         const Tables::PaceLevel& l = tables_.pace[tables_.pace_start[1]];
@@ -728,6 +740,17 @@ bool Field::request_line(Driver& d, int line, bool at_once) {
     return true;
 }
 
+// (tier.h) the car's lateral acceleration over the grip its tires have, as the arcs' status reads it (0 without a grip).
+F Field::lateral_use(const Driver& d) const {
+    const ex::Car& c = session_->record(d.car);
+    F grip;
+    const int count = int(d.lay_raw[1]);
+    for (int w = 0; w < count && w < 4; ++w) grip = grip + tire_view(*session_, tables_.known, d.car, d.lay, w, c.w[size_t(w)].surface).grip;
+    if (count <= 0 || grip == F()) return F();
+    const F g = lat_x_[d.car] / (grip / int_f(count));
+    return g < F() ? -g : g;
+}
+
 // 0x463EA8: the point bookkeeping, the braking point, the status; the throttle's multiplier.
 F Field::braking(Driver& d) {
     d.status = 0;
@@ -745,6 +768,16 @@ F Field::braking(Driver& d) {
     if (n == 0 && s > lap * 0.5f) n = count, changed = true;
     else if (n < count && pts[size_t(n)].dist <= s) ++n, changed = true;
     else if (n == count && s < lap * 0.5f) n = 0; // the start line crossed: no shift
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        const int cur_lap = session_->state(d.car).lap;
+        if (cur_lap != d.trouble_last_lap) {
+            if (d.trouble_last_lap >= 0) {
+                for (int i = 0; i < int(d.trouble_count); ++i)
+                    if (d.trouble_hits[i] > 0) --d.trouble_hits[i];
+            }
+            d.trouble_last_lap = cur_lap;
+        }
+    }
     else if (n != 0 && n <= count && s < pts[size_t(n - 1)].dist) --n, changed = true;
     d.next = n;
     if (changed) {
@@ -831,6 +864,32 @@ F Field::braking(Driver& d) {
             avg_wear = ws * 0.25f;
         }
         const float wear_brake_mul = avg_wear < 0.88f ? std::max(0.72f, avg_wear / 0.88f) : 1.0f;
+        // Careful Lap 1 / Turn 1: slightly wider braking margin during opening seconds on dense fields.
+        const bool lap1_caution = clock_ < (3u * 60u * 30u);
+        float wall_brake_mul = lap1_caution ? 0.90f : 1.0f;
+        // Troublesome-Corner Caution: extra braking margin at corners where THIS car previously hit a wall or went off.
+        if (d.trouble_count > 0 && lap > 0.0f) {
+            u8 max_hits = 0;
+            for (int i = 0; i < int(d.trouble_count); ++i) {
+                if (d.trouble_hits[i] == 0) continue;
+                float diff = d.trouble_s[i] - s;
+                if (diff < 0.0f) diff += lap;
+                if (diff >= 0.0f && diff <= 140.0f && d.trouble_hits[i] > max_hits)
+                    max_hits = d.trouble_hits[i];
+            }
+            if (max_hits > 0) wall_brake_mul *= (1.0f - 0.06f * float(max_hits));
+        }
+        // Wall-closure braking assist: check 1 lookahead point along forward vector using O(1) wall_cells_ grid.
+        if (c.speed.host() > 12.0f) {
+            const race::CarState& st = session_->state(d.car);
+            const float look_d = std::clamp(c.speed.host() * 1.15f, 16.0f, 52.0f);
+            const Vec3 ahead_pt{st.position.x + st.forward.x * look_d, st.position.y, st.position.z + st.forward.z * look_d};
+            RoadGround::WallHit wh;
+            if (session_->ground().nearest_wall(ahead_pt, 3.2f, wh)) {
+                const float facing = -(st.forward.x * wh.normal.x + st.forward.z * wh.normal.z);
+                if (facing > 0.35f && d.status != 0) wall_brake_mul *= 0.80f;
+            }
+        }
         const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul);
         const LinePoint& first_pt = pts[size_t(bp)];
         float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
@@ -844,7 +903,7 @@ F Field::braking(Driver& d) {
                 if (vp < v_host) {
                     const u8 surf = u8(lp.surface % 24);
                     const TireView rf = tire_view(*session_, tables_.known, d.car, d.lay, d.lay_raw[0xC], surf);
-                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host() * std::clamp(avg_wear, 0.5f, 1.0f);
+                    float mu = rf.mu.host() * ai_grip(d, surf).host() * rf.brake_peak.host() * std::clamp(avg_wear, 0.5f, 1.0f) * wall_brake_mul;
                     if (mu < 0.2f) mu = 0.2f;
                     const float df = d.p.downforce.host();
                     const float qh = 1.0f + df * v_host * v_host;
@@ -1531,9 +1590,35 @@ void Field::proximity() {
 void Field::traffic(Driver& d) {
     Near& z = near_[d.car];
     if (d.cooldown > 0) d.cooldown = s16(u16(d.cooldown) - 1);
-    if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_lane_hold > 0) {
-        --d.enhanced_lane_hold;
-        if (d.enhanced_lane_hold == 0) d.enhanced_pass_car = -1;
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        if (d.enhanced_lane_hold > 0) {
+            --d.enhanced_lane_hold;
+            if (d.enhanced_lane_hold == 0) {
+                d.enhanced_pass_car = -1;
+                d.enhanced_pass_timer = 0;
+            }
+        }
+        // Spatial Awareness (Phase 2): overtake abort / backoff if blocked or stalled in a corner.
+        if (d.enhanced_pass_car >= 0 && d.line != CourseLines::kMain && d.state == 0) {
+            ++d.enhanced_pass_timer;
+            const bool front_blocked = z.zone[kFront] != 0 || F(0.25f) < z.contact;
+            const bool tight_corner = (d.status == 3 || d.status == 4 || d.status == 2);
+            const bool stalled = d.enhanced_pass_timer > 210; // ~3.5 s at 60 Hz without completing pass
+            const bool squeezed = (z.gap_left < F(1.55f) && z.gap_right < F(1.55f));
+            if ((front_blocked && (tight_corner || squeezed)) || (stalled && front_blocked)) {
+                d.throttle = d.throttle * F(0.86f);
+                const bool main_side_open = (z.zone[kLeft] == 0 && z.zone[kRight] == 0);
+                if (main_side_open && d.cooldown <= 60) {
+                    request_line(d, CourseLines::kMain, false);
+                    d.cooldown = 120;
+                    d.enhanced_lane_hold = 60;
+                    d.enhanced_pass_car = -1;
+                    d.enhanced_pass_timer = 0;
+                }
+            }
+        } else if (d.line == CourseLines::kMain) {
+            d.enhanced_pass_timer = 0;
+        }
     }
     if (d.line == CourseLines::kPitStop) return;
     int lanes = 1;
@@ -1557,9 +1642,22 @@ void Field::traffic(Driver& d) {
         if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
         int pick = -1;
         if (pace_.ai_mode == AiMode::Enhanced) {
-            // Milestone 2: verify target side is clear before committing to an overtake.
-            const bool left_clear = L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
-            const bool right_clear = R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
+            // Milestone 2 + Wall Awareness + Anti-Divebomb: verify target side is clear of BOTH cars and guard rails,
+            // and avoid late divebomb lunges inside hard braking zones (status == 2).
+            const float half_w = c.p.body_width.host() * 0.5f;
+            const float wall_reach = half_w + 1.4f;
+            bool left_wall = false, right_wall = false;
+            {
+                const race::CarState& st = session_->state(d.car);
+                const Vec3 pos_l{st.position.x - st.right.x * 1.6f, st.position.y, st.position.z - st.right.z * 1.6f};
+                const Vec3 pos_r{st.position.x + st.right.x * 1.6f, st.position.y, st.position.z + st.right.z * 1.6f};
+                RoadGround::WallHit wh;
+                if (session_->ground().nearest_wall(pos_l, wall_reach, wh)) left_wall = true;
+                if (session_->ground().nearest_wall(pos_r, wall_reach, wh)) right_wall = true;
+            }
+            const bool divebomb_block = (d.status == 2 && z.zone[kFront] != 0);
+            const bool left_clear = !divebomb_block && !left_wall && L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
+            const bool right_clear = !divebomb_block && !right_wall && R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
             const bool want_left = d.next_kind == 1 || (d.next_kind == 0 && d.status != 3);
             if (want_left) {
                 if (left_clear && d.status != 3) pick = L;
@@ -1579,6 +1677,7 @@ void Field::traffic(Driver& d) {
             if (pace_.ai_mode == AiMode::Enhanced) {
                 d.enhanced_lane_hold = 150; // ~2.5 s hysteresis at 60 Hz
                 d.enhanced_pass_car = z.follow;
+                d.enhanced_pass_timer = 0;
             }
             if (d.control == 1 && d.kind == 0) bspec_experience(d, 2, session_->record(d.car).speed);
             cn = F();
@@ -1695,8 +1794,32 @@ void Field::decide(Driver& d) {
         }
         if ((t.offset_flags & 2) && d.line != CourseLines::kPitStop) {
             F a;
-            if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
-            if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
+            if (pace_.ai_mode == AiMode::Enhanced) {
+                // Spatial Awareness (Phase 2): wider soft cushion (2.6 m) so AI gives clean side-by-side room,
+                // naturally canceling out to stay centered when cars are close on both sides.
+                const F kSoftGap(2.6f);
+                const F kPush(0.35f);
+                if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
+                else if (z.gap_left < kSoftGap) a = (kSoftGap - z.gap_left) * kPush + a;
+                if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
+                else if (z.gap_right < kSoftGap) a = a - (kSoftGap - z.gap_right) * kPush;
+                // Soft guard rail repulsion: nudge gently away from close side walls.
+                const race::CarState& st = session_->state(d.car);
+                const Vec3 cog{st.position.x, st.position.y, st.position.z};
+                RoadGround::WallHit wh;
+                if (session_->ground().nearest_wall(cog, 2.2f, wh)) {
+                    const float dist = std::hypot(cog.x - wh.point.x, cog.z - wh.point.z);
+                    if (dist < 2.2f) {
+                        const float side_dot = wh.normal.x * st.right.x + wh.normal.z * st.right.z;
+                        const float push = (2.2f - dist) * 0.40f;
+                        if (side_dot > 0.25f) a = a + F(push);
+                        else if (side_dot < -0.25f) a = a - F(push);
+                    }
+                }
+            } else {
+                if (z.gap_left < k::two) a = (k::two - z.gap_left) + a;
+                if (z.gap_right < k::two) a = a - (k::two - z.gap_right);
+            }
             o = o + a;
         }
         if (!session_->loose() && (t.offset_flags & 4) && (d.mode == 0 || d.status == 0)) {
@@ -1716,7 +1839,7 @@ void Field::decide(Driver& d) {
             else if (t.grip_lo < a) lim = (t.grip_hi - a) / (t.grip_hi - t.grip_lo);
             else {
                 lim = t.offset_limit;
-                if (pace_.ai_mode == AiMode::Enhanced && (z.gap_left < k::two || z.gap_right < k::two)) {
+                if (pace_.ai_mode == AiMode::Enhanced && (z.gap_left < F(2.6f) || z.gap_right < F(2.6f))) {
                     const F dyn_lim(std::max(t.offset_limit.host(), 1.25f));
                     lim = dyn_lim;
                 }
@@ -1724,7 +1847,15 @@ void Field::decide(Driver& d) {
             if (o < -lim) o = -lim;
             else if (lim < o) o = lim;
         }
-        const F step = t.offset_rate * c.dt, cur = d.offset;
+        const F base_step = t.offset_rate * c.dt, cur = d.offset;
+        // Smooth lateral offset easing in Enhanced mode: quick away from imminent proximity, gentle returning to line.
+        F step = base_step;
+        if (pace_.ai_mode == AiMode::Enhanced) {
+            const bool urgent = z.gap_left < F(1.8f) || z.gap_right < F(1.8f);
+            const bool returning = (F() < cur && o < cur) || (cur < F() && o > cur);
+            if (!urgent && returning) step = base_step * F(0.60f);
+            else if (urgent) step = base_step * F(1.25f);
+        }
         if (cur < o) {
             const F nx = cur + step;
             d.offset = o < nx ? o : nx;
@@ -1926,6 +2057,11 @@ void Field::decide(Driver& d) {
             if (d.enhanced_brake_ratio > cur_b) d.brake = F(d.enhanced_brake_ratio);
             if (d.enhanced_brake_ratio > 0.1f) d.throttle = F();
         }
+        if (pace_.tier != AiTier::Exact && d.control == 2 && d.kind == 0 && d.state == 0 && d.pit == 0) {
+            // (tier.h) the pedals as the tier drives them: grip-capped, trailing into the arc, throttle eased out of it.
+            const PedalInput in{c.speed, mode == 1 || mode == 2 ? aim : next, lateral_use(d), c.dt};
+            shape(profile(pace_.tier), in, d.pedals, d.brake, d.throttle);
+        }
         int rank = ranks_[d.car];
         session_->rank(d.car, rank);
         if (5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);
@@ -1972,6 +2108,10 @@ void Field::rubber_band() {
     const Cars& cars = *session_;
     const size_t n = cars.size();
     if (n == 0) return;
+    if (profile(pace_.tier).no_rubber_band) { // (tier.h: Pro) the event's overall factor only
+        for (F& s : scale_) s = band_.on ? band_.global : kOne;
+        return;
+    }
     if (pace_.ai_mode == AiMode::Enhanced) {
         const float rb = std::clamp(pace_.ai_rubberband_scale, 0.0f, 1.0f);
         if (rb <= 0.0f) {
@@ -2129,14 +2269,40 @@ void Field::incidents_after(Driver& d) {
     }
     // The collision step's own flags where the cars give them.
     if (bool hf, hr; session_->hits(d.car, hf, hr)) d.hit_front = hf, d.hit_rear = hr;
-    if (wall && !d.was_wall) ++d.inc.wall_hits;
+    const bool new_wall = wall && !d.was_wall;
+    if (new_wall) ++d.inc.wall_hits;
     if (car && !d.was_car) ++d.inc.car_hits;
     d.was_wall = wall, d.was_car = car;
     bool off = true;
     for (const race::WheelState& w : st.wheels)
         if (!w.on_ground || !soft_[w.material & 31]) off = false;
-    if (off && !d.was_off) ++d.inc.off_road;
+    const bool new_off = off && !d.was_off;
+    if (new_off) ++d.inc.off_road;
     d.was_off = off;
+    // Record per-car troublesome corner (merge within 45 m, cooldown > 25 m so one scrape isn't double-counted).
+    if (pace_.ai_mode == AiMode::Enhanced && (new_wall || new_off)) {
+        const float lap = lines_.lap();
+        float since = std::fabs(d.s - d.last_trouble_s);
+        if (lap > 0.0f && since > lap * 0.5f) since = lap - since;
+        if (since > 25.0f) {
+            d.last_trouble_s = d.s;
+            int slot = -1;
+            for (int i = 0; i < int(d.trouble_count); ++i) {
+                float gap = std::fabs(d.s - d.trouble_s[i]);
+                if (lap > 0.0f && gap > lap * 0.5f) gap = lap - gap;
+                if (gap <= 45.0f) { slot = i; break; }
+            }
+            if (slot >= 0) {
+                if (d.trouble_hits[slot] < 3) ++d.trouble_hits[slot];
+            } else {
+                const int idx = int(d.trouble_next);
+                d.trouble_s[idx] = d.s;
+                d.trouble_hits[idx] = 1;
+                d.trouble_next = u8((idx + 1) % Driver::kTroubleSlots);
+                if (d.trouble_count < Driver::kTroubleSlots) ++d.trouble_count;
+            }
+        }
+    }
     if (d.state == 2 && d.prev_state != 2) ++d.inc.spins;
     d.prev_state = d.state;
     if (steps_ > 600 && std::fabs(st.speed) < 5 * kKmh) d.inc.stuck_seconds += kStep;

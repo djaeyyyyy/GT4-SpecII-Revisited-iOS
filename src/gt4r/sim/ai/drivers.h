@@ -17,6 +17,7 @@
 #include "gt4r/race/simulation.h"
 #include "gt4r/sim/ai/course_lines.h"
 #include "gt4r/sim/ai/tables.h"
+#include "gt4r/sim/ai/tier.h"
 #include "gt4r/sim/session.h"
 
 #include <array>
@@ -101,6 +102,9 @@ struct Pace {
     float ai_rubberband_scale = 1.0f; // [0..1]: 0 disables rubber-banding and EE 0.99999988 drift in Enhanced mode
     bool ai_dnf = false;              // Enhanced mode only: occasional realistic mechanical retirements
     float ai_dnf_chance_per_lap = 0.008f; // ~0.8% per AI car per lap (~45% chance of >=1 DNF in a 15-car, 5-lap race)
+    // The computer drivers' difficulty tier (tier.h). Exact: the program's drivers, bit for bit. Not part of a race record
+    // (world_record.cpp), so a record of another tier's race does not replay as it was driven: tiers are for offline races.
+    AiTier tier = AiTier::Exact;
 };
 
 // What a driver did, for checks and tools.
@@ -428,6 +432,7 @@ private:
     void replan(Driver& d);
     gt3r::ee::F corner_speed(const Driver& d, int i);
     gt3r::ee::F ai_grip(const Driver& d, int surface) const;
+    gt3r::ee::F lateral_use(const Driver& d) const; // (tier.h) the lateral share of the tires' grip, 0 .. 1 and above
     void speed_control(Driver& d, gt3r::ee::F target, gt3r::ee::F gain);
     void steer_to(Driver& d, gt3r::ee::F target);
     void bspec_experience(Driver& d, int table, gt3r::ee::F v);

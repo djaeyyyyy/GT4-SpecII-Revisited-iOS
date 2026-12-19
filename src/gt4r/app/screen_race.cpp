@@ -113,6 +113,7 @@
 #include <deque>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -211,6 +212,7 @@ struct Setup {
     int tire_wear = -1;
     int fuel_use = -1;
     int ai_mode = -1;
+    int ai_tier = -1;
     float ai_rubberband = -1.0f;
     int ai_dnf = -1;
     std::string sequence; // `menus=single_race`: the race's own menus (the sequence's quick project) round the race
@@ -860,9 +862,27 @@ public:
         ws.conductor = setup.conductor, ws.section = setup.rules.section;
         ws.own_hold = setup.skip == 0 && race::start_hold_steps(setup.start, setup.start_seconds) > 0;
         ws.pace = setup.pace;
-        if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
-        if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
-        if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
+        const bool is_solo_seq = setup.solo || setup.sequence == "time_trial" || setup.sequence == "freerun" || setup.sequence == "machinetest" || is_license(setup.sequence);
+        const bool ai_safe = !setup.online && setup.replay_file.empty() && !setup.demo_run && !setup.world_record &&
+                             setup.sequence != "replay" && setup.sequence != "mission" && !is_solo_seq;
+        if (ai_safe) {
+            const std::string g_mode = app.config().get("ai", "ai_mode").value_or("original");
+            const std::string g_tier = app.config().get("ai", "ai_tier").value_or("exact");
+            const std::string g_rb = app.config().get("ai", "ai_rubberband").value_or("1");
+            const std::string g_dnf = app.config().get("ai", "ai_dnf").value_or("off");
+            ws.pace.ai_mode = (g_mode == "enhanced") ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+            ws.pace.tier = sim::ai::parse_tier(g_tier);
+            ws.pace.ai_rubberband_scale = std::clamp(float(std::atof(g_rb.c_str())), 0.0f, 1.0f);
+            ws.pace.ai_dnf = (g_dnf == "on" || g_dnf == "1");
+            if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+            if (setup.ai_tier >= 0) ws.pace.tier = sim::ai::AiTier(std::clamp(setup.ai_tier, 0, sim::ai::kAiTiers - 1));
+            if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
+            if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
+        } else {
+            ws.pace.ai_mode = sim::ai::AiMode::Original;
+            ws.pace.tier = sim::ai::AiTier::Exact;
+            ws.pace.ai_dnf = false;
+        }
         if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost;
         else if (setup.tire_wear >= 0) {
             ws.lan_wear = setup.tire_wear;
@@ -2877,9 +2897,10 @@ public:
         }
         const race::RaceFlow& flow = shown_flow();
         h.place = flow.place(target);
+        h.total_cars = int(cars.size());
         // The best lap's ghost while its lap runs: counted in Position, and its mark on the map (✔ 25-sound-cars: Position 2 and
         // the ghost's mark beside the player's).
-        if (target == 0 && !replaying_ && ghost_car()) h.place = place_with_ghost(h.place), h.cars.push_back({ghost_car()->position.x, ghost_car()->position.z});
+        if (target == 0 && !replaying_ && ghost_car()) h.place = place_with_ghost(h.place), h.total_cars += 1, h.cars.push_back({ghost_car()->position.x, ghost_car()->position.z});
         h.lap = flow.lap_shown(target), h.laps = setup_.laps;
         // (no lap count on a road section and on a course without a lap, 0x34C470 and COURSE +0x12, nor in a test that counts cones)
         {
@@ -3252,10 +3273,11 @@ public:
         // Ours: a custom camera with its mirror on, where the player put it, at its size: from the in-car view, looking back.
         race::ViewPose pit;
         const gt3r::race::CustomCamera* own = custom();
-        const bool mirror = mount_ == race::DriveCamera::kInCar ? !camera_.aside() : own && own->mirror;
+        const bool interior = mount_ == race::DriveCamera::kInterior;
+        const bool mirror = (mount_ == race::DriveCamera::kInCar || interior) ? !camera_.aside() : own && own->mirror;
         if (mirror && !world_->pit_camera(focus(), pit) && !finish_view() && !replaying_ && !demonstrating() && (!flow_.player_finished() || editing_) && !menu_scene_ && !watched_ && !start_camera_.active() && !opening_tv() && !look_back && !setup_.look_back) {
             race::ViewPose from = pose;
-            if (own) {
+            if (own || interior) {
                 const size_t f = std::min(focus(), cars.size() - 1);
                 from = camera_.pose(cars[f], world_->visual(f).body_matrix(cars[f]), world_->visual(f).mounts(), race::DriveCamera::kInCar, false);
             }
@@ -4118,6 +4140,204 @@ private:
     std::vector<u32> run_laps_;
     s64 scoreboard_clock_ms_ = -1;
     App* app_ = nullptr;
+    // ---- Pre-race scrollable starting grid overlay (Opsi C, active only when car_count() > 6) ----
+    enum class GridStickyMode : u8 { Directional = 0, AlwaysBottom = 1 };
+    // Change this single constant during playtesting to switch between Directional (top/bottom) and AlwaysBottom (slot 6).
+    static constexpr GridStickyMode kGridStickyMode = GridStickyMode::Directional;
+    static constexpr int kGridVisibleRows = 6;
+
+    bool quick_grid_active() const {
+        return quick_ && race_ && race_->car_count() > size_t(kGridVisibleRows) && !option_ && !paused_ && !spectator_ && !upload_question_.open() &&
+               (!menus_ || menus_->fade_cover() <= 0.01f);
+    }
+
+    void sync_quick_grid() {
+        if (!race_) return;
+        const size_t n = race_->car_count();
+        if (grid_scroll_ready_ && grid_order_.size() == n) return;
+        grid_order_.resize(n);
+        for (size_t i = 0; i < n; ++i) grid_order_[i] = int(i);
+        std::sort(grid_order_.begin(), grid_order_.end(), [&](int a, int b) {
+            const int pa = race_->entry(size_t(a)).grid_place;
+            const int pb = race_->entry(size_t(b)).grid_place;
+            return pa != pb ? pa < pb : a < b;
+        });
+        grid_player_slot_ = 0;
+        for (size_t pos = 0; pos < n; ++pos) {
+            if (grid_order_[pos] == 0) {
+                grid_player_slot_ = int(pos);
+                break;
+            }
+        }
+        grid_scroll_ready_ = true;
+        grid_scroll_to_player();
+    }
+
+    void grid_scroll_to(int pos) {
+        const int n = int(grid_order_.size());
+        const int max_top = std::max(0, n - kGridVisibleRows);
+        const int next = std::clamp(pos, 0, max_top);
+        if (next != grid_scroll_ || grid_anim_t_ > 10.0f) {
+            grid_scroll_ = next;
+            grid_anim_t_ = 0.0f; // replay staggered slide-in animation
+        }
+    }
+
+    void grid_scroll_by(int delta) {
+        grid_scroll_to(grid_scroll_ + delta);
+    }
+
+    void grid_scroll_to_player() {
+        // Center player roughly inside the 6-row window when possible.
+        grid_scroll_to(grid_player_slot_ - 2);
+    }
+
+    void update_quick_grid(App& app, const MenuInput& m, double dt) {
+        sync_quick_grid();
+        grid_anim_t_ += float(dt);
+        if (grid_tap_timer_ > 0.0f) grid_tap_timer_ = std::max(0.0f, grid_tap_timer_ - float(dt));
+
+        // PS buttons (Triangle stays untouched as Back/Cancel in the menu runtime).
+        if (m.pressed(PadButton::Up)) grid_scroll_by(-1);
+        if (m.pressed(PadButton::Down)) grid_scroll_by(1);
+        if (m.pressed(PadButton::Square)) grid_scroll_to(0);            // Square = Top (P1)
+        if (m.pressed(PadButton::Circle)) grid_scroll_to_player();      // Circle = back to player position
+
+        // Touchscreen & pointer inputs inside the grid card.
+        using Kind = gt3r::PointerInput::Action::Kind;
+        for (const gt3r::PointerInput::Action& a : app.pointer()) {
+            if (a.kind == Kind::Wheel && grid_panel_rect_.contains(a.x, a.y)) {
+                const int step = a.wheel > 0 ? -1 : a.wheel < 0 ? 1 : 0;
+                if (step != 0) grid_scroll_by(step);
+            } else if (a.kind == Kind::Drag && grid_panel_rect_.contains(a.sx, a.sy)) {
+                const float dy = a.y - a.sy;
+                if (!grid_dragging_) {
+                    grid_dragging_ = true;
+                    grid_drag_last_y_ = a.sy;
+                    grid_drag_accum_ = 0.0f;
+                }
+                grid_drag_accum_ += (a.y - grid_drag_last_y_);
+                grid_drag_last_y_ = a.y;
+                // Swipe up (negative dy) scrolls down toward higher P numbers.
+                while (grid_drag_accum_ <= -18.0f) {
+                    grid_scroll_by(1);
+                    grid_drag_accum_ += 18.0f;
+                }
+                while (grid_drag_accum_ >= 18.0f) {
+                    grid_scroll_by(-1);
+                    grid_drag_accum_ -= 18.0f;
+                }
+                (void)dy;
+            } else if (a.kind == Kind::DragEnd) {
+                grid_dragging_ = false;
+                grid_drag_accum_ = 0.0f;
+            } else if (a.kind == Kind::Click) {
+                if (grid_sticky_active_ && grid_sticky_rect_.contains(a.x, a.y)) {
+                    grid_scroll_to_player();
+                    grid_tap_timer_ = 0.0f;
+                } else if (grid_panel_rect_.contains(a.x, a.y)) {
+                    if (grid_tap_timer_ > 0.0f) {
+                        grid_scroll_to(0); // Double tap inside grid panel = Top (P1)
+                        grid_tap_timer_ = 0.0f;
+                    } else {
+                        grid_tap_timer_ = 0.32f;
+                    }
+                }
+            }
+        }
+    }
+
+    void render_quick_grid(Ui& ui) {
+        sync_quick_grid();
+        const int n = int(grid_order_.size());
+        if (n <= kGridVisibleRows) return;
+
+        const float row_h = 22.0f;
+        const float header_h = 20.0f;
+        const float footer_h = 14.0f;
+        const float pw = 224.0f;
+        const float ph = header_h + float(kGridVisibleRows) * row_h + footer_h;
+        const float px = ui.width() - pw - 16.0f;
+        const float py = 54.0f;
+        grid_panel_rect_ = {px, py, pw, ph};
+        grid_sticky_active_ = false;
+        grid_sticky_rect_ = {};
+
+        // Panel shell
+        ui.fill_round(px, py, pw, ph, 6.0f, Color{10, 14, 22, 205});
+        ui.fill(px, py + header_h - 1.0f, pw, 1.0f, Color{255, 255, 255, 40});
+
+        // Header + compact window indicator
+        ui.text(px + 8.0f, py + 6.0f, "STARTING GRID", colors::kAccent);
+        const std::string range_txt = std::to_string(grid_scroll_ + 1) + "-" + std::to_string(std::min(n, grid_scroll_ + kGridVisibleRows)) + " / " + std::to_string(n);
+        ui.text_right(px + pw - 8.0f, py + 6.0f, range_txt, colors::kDim);
+
+        // Determine if player's row is already inside the visible 6-row range
+        const bool player_visible = (grid_player_slot_ >= grid_scroll_ && grid_player_slot_ < grid_scroll_ + kGridVisibleRows);
+        const bool pin_top = !player_visible && kGridStickyMode == GridStickyMode::Directional && grid_player_slot_ < grid_scroll_;
+        const bool pin_bottom = !player_visible && !pin_top;
+
+        for (int r = 0; r < kGridVisibleRows; ++r) {
+            bool is_sticky = false;
+            int slot = 0;
+            if (pin_top && r == 0) {
+                is_sticky = true;
+                slot = grid_player_slot_;
+            } else if (pin_bottom && r == kGridVisibleRows - 1) {
+                is_sticky = true;
+                slot = grid_player_slot_;
+            } else {
+                const int list_offset = pin_top ? (r - 1) : r;
+                slot = std::clamp(grid_scroll_ + list_offset, 0, n - 1);
+            }
+
+            const int car_entry = grid_order_[size_t(slot)];
+            const bool is_player = (car_entry == 0);
+
+            // Staggered slide-in + fade animation on scroll / open / jump
+            const float delay = float(r) * 0.025f;
+            const float p = std::clamp((grid_anim_t_ - delay) / 0.16f, 0.0f, 1.0f);
+            const float ease = 1.0f - (1.0f - p) * (1.0f - p);
+            const float slide_x = is_sticky ? 0.0f : (1.0f - ease) * 18.0f;
+            const u8 a_row = is_sticky ? 255 : u8(std::clamp(ease, 0.0f, 1.0f) * 255.0f);
+
+            const float ry = py + header_h + float(r) * row_h;
+            const float rx = px + 4.0f + slide_x;
+            const float rw = pw - 8.0f;
+
+            if (is_player) {
+                ui.fill_round(rx, ry + 2.0f, rw, row_h - 4.0f, 4.0f, Color{38, 120, 220, is_sticky ? u8(220) : u8(std::min<int>(200, a_row))});
+                if (is_sticky) { grid_sticky_active_ = true; grid_sticky_rect_ = {rx, ry + 2.0f, rw, row_h - 4.0f}; }
+            } else if (r % 2 == 1) {
+                ui.fill(rx, ry + 2.0f, rw, row_h - 4.0f, Color{255, 255, 255, u8((a_row * 16) / 255)});
+            }
+
+            const Color pos_col = is_player ? Color{255, 255, 255, a_row} : Color{colors::kAccent.r, colors::kAccent.g, colors::kAccent.b, a_row};
+            const Color name_col = is_player ? Color{255, 255, 255, a_row} : Color{colors::kText.r, colors::kText.g, colors::kText.b, a_row};
+
+            ui.text(rx + 6.0f, ry + 7.0f, std::to_string(slot + 1), pos_col);
+            const float name_max = is_player ? rw - 62.0f : rw - 34.0f;
+            ui.text(rx + 28.0f, ry + 7.0f, Ui::clip(race_->car_name(size_t(car_entry)), name_max), name_col);
+            if (is_player) ui.text_right(rx + rw - 6.0f, ry + 7.0f, is_sticky ? "YOU*" : "YOU", Color{255, 235, 130, 255});
+        }
+
+        // Subtle footer control hints
+        ui.text(px + 8.0f, py + ph - 11.0f, "D-Pad/Swipe  []/2xTap Top  O You", colors::kDim);
+    }
+
+    std::vector<int> grid_order_;
+    int grid_player_slot_ = 0;
+    int grid_scroll_ = 0;
+    bool grid_scroll_ready_ = false;
+    float grid_anim_t_ = 100.0f;
+    float grid_tap_timer_ = 0.0f;
+    bool grid_dragging_ = false;
+    float grid_drag_last_y_ = 0.0f;
+    float grid_drag_accum_ = 0.0f;
+    gt3r::UiRect grid_panel_rect_{};
+    bool grid_sticky_active_ = false;
+    gt3r::UiRect grid_sticky_rect_{};
+
     Setup setup_;
     std::unique_ptr<RaceWorld> world_;
     input::HShifter shifter_;
@@ -4510,6 +4730,7 @@ public:
                 if (chosen->tire_wear >= 0) setup_.tire_wear = chosen->tire_wear;
                 if (chosen->fuel_use >= 0) setup_.fuel_use = chosen->fuel_use;
                 if (chosen->ai_mode >= 0) setup_.ai_mode = chosen->ai_mode;
+                if (chosen->ai_tier >= 0) setup_.ai_tier = chosen->ai_tier;
                 if (chosen->ai_rubberband >= 0.0f) setup_.ai_rubberband = chosen->ai_rubberband;
                 if (chosen->ai_dnf >= 0) setup_.ai_dnf = chosen->ai_dnf;
                 if (!chosen->grid_slots.empty() && chosen->grid_slots.size() == setup_.opponents.size() + 1) setup_.grid_slots = chosen->grid_slots;
@@ -5210,7 +5431,7 @@ public:
         const bool mine = !race_->watched() && !race_->replaying();
         player_input_ = input::read_player(app.input(), 0, wheel_, !mine ? input::Mode::Watch : directions_taken ? input::Mode::DriveNoDirections : input::Mode::Drive);
         if (mine && app.touch_camera()) player_input_.views |= input::RaceInput::kPlayView; // (the on-screen CAM, on every layout)
-        if (mine && app.touch_look_back()) player_input_.views |= input::RaceInput::kBackView; // (and REAR)
+        if (mine && (app.touch_look_back() || rear_zone_held(app))) player_input_.views |= input::RaceInput::kBackView; // (REAR button or adjustable touch zone)
         touch_look_ = mine && app.touch_look();
         if (touch_look_) player_input_.stick[2] = (*app.touch_look())[0], player_input_.stick[3] = (*app.touch_look())[1]; // (and the look around)
         if (mine && app.touch_action(gt3r::TouchAction::Ghost)) player_input_.special |= input::RaceInput::kGhost;
@@ -5310,6 +5531,7 @@ public:
                 ui.fill_round((ui.width() - w) / 2, 8, w, 20, 5, colors::kPanel);
                 ui.text_center(14, told, colors::kText);
             }
+            if (quick_grid_active()) render_quick_grid(ui);
             if (upload_question_.open()) upload_question_.render(ui);
             last_frame_ns_ = 0; // (the race's frame times count the race's frames only)
             return;
@@ -5337,6 +5559,7 @@ public:
                 const menu::GameSettings::Display& d = settings_.display;
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
                 hud_state_.show_position = d.position, hud_state_.show_meter = d.meter;
+                hud_state_.show_position_total = app.config().get("hud", "position_style").value_or("number") == "with_total";
                 // (Spec II keeps a copy of the transmission's setting in race_display_car_name: its pages have no such switch.)
                 hud_state_.show_car_name = d.car_name || (app.disc() && app.disc()->info().specii);
                 hud_state_.show_g_meter = d.g_meter;
@@ -5821,6 +6044,35 @@ private:
         std::array<int, 2> tire{};             // +0xF0 / +0xF4
         int feed = 1, bspec = 0;               // +0xF8, +0xFC
     };
+
+    static bool rear_zone_held(App& app) {
+        const auto on = app.config().get("touch", "rear_zone_on");
+        if (!on || (*on != "1" && *on != "on" && *on != "true")) return false;
+        const float rw = std::clamp(std::strtof(app.config().get("touch", "rear_zone_w").value_or("0.36").c_str(), nullptr), 0.10f, 1.00f);
+        const float rh = std::clamp(std::strtof(app.config().get("touch", "rear_zone_h").value_or("0.18").c_str(), nullptr), 0.06f, 0.60f);
+        const float rx = std::clamp(std::strtof(app.config().get("touch", "rear_zone_x").value_or("0.50").c_str(), nullptr), rw * 0.5f, 1.0f - rw * 0.5f);
+        const float ry = std::clamp(std::strtof(app.config().get("touch", "rear_zone_y").value_or("0.10").c_str(), nullptr), rh * 0.5f, 1.0f - rh * 0.5f);
+        const float x0 = rx - rw * 0.5f, x1 = rx + rw * 0.5f;
+        const float y0 = ry - rh * 0.5f, y1 = ry + rh * 0.5f;
+        int n_dev = 0;
+        if (SDL_TouchID* devs = SDL_GetTouchDevices(&n_dev)) {
+            bool hit = false;
+            for (int d = 0; d < n_dev && !hit; ++d) {
+                int n_f = 0;
+                if (SDL_Finger** fingers = SDL_GetTouchFingers(devs[d], &n_f)) {
+                    for (int f = 0; f < n_f; ++f) {
+                        if (fingers[f] && fingers[f]->x >= x0 && fingers[f]->x <= x1 && fingers[f]->y >= y0 && fingers[f]->y <= y1) {
+                            hit = true; break;
+                        }
+                    }
+                    SDL_free(fingers);
+                }
+            }
+            SDL_free(devs);
+            if (hit) return true;
+        }
+        return false;
+    }
 
     bool update_pit_menu(App& app, const MenuInput& m, double dt) {
         // (No menu while a replay or a recorded race plays: a replay's race has no pit menu object, RaceArcade::vf38 0x3870E8 in
@@ -6715,6 +6967,7 @@ private:
         race_->stand(guide, is_license(sequence_) && !prologue_hud_ ? license_code() : std::string());
         guide_page_ = guide, guide_told_ = false;
         quick_ = true, option_ = false, spectator_ = false, paused_ = false;
+        grid_scroll_ready_ = false;
         if (refill) fill_quick_work(can_replay);
         else menu::quick_work(menus_->game()).set("canReplay", can_replay);
         menu::quick_work(menus_->game()).set("dispGuidePage", guide ? 1 : 0); // (Prologue's lesson: its guide film's page)
@@ -7135,6 +7388,7 @@ private:
     void update_quick(App& app, const MenuInput& m, double dt) {
         ask_best_lap(app);
         if (upload_question_.open()) return upload_question_.update(app); // (the menus wait; its button is not theirs)
+        if (quick_grid_active()) update_quick_grid(app, m, dt);
         try {
             // The Options (app/options_tiles.h): Screen and Settings ask, OK opens ours over the race.
             options_tiles_.tidy(*menus_);
