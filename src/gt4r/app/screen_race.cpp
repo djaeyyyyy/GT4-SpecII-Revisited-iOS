@@ -4140,6 +4140,204 @@ private:
     std::vector<u32> run_laps_;
     s64 scoreboard_clock_ms_ = -1;
     App* app_ = nullptr;
+    // ---- Pre-race scrollable starting grid overlay (Opsi C, active only when car_count() > 6) ----
+    enum class GridStickyMode : u8 { Directional = 0, AlwaysBottom = 1 };
+    // Change this single constant during playtesting to switch between Directional (top/bottom) and AlwaysBottom (slot 6).
+    static constexpr GridStickyMode kGridStickyMode = GridStickyMode::Directional;
+    static constexpr int kGridVisibleRows = 6;
+
+    bool quick_grid_active() const {
+        return quick_ && race_ && race_->car_count() > size_t(kGridVisibleRows) && !option_ && !paused_ && !spectator_ && !upload_question_.open() &&
+               (!menus_ || menus_->fade_cover() <= 0.01f);
+    }
+
+    void sync_quick_grid() {
+        if (!race_) return;
+        const size_t n = race_->car_count();
+        if (grid_scroll_ready_ && grid_order_.size() == n) return;
+        grid_order_.resize(n);
+        for (size_t i = 0; i < n; ++i) grid_order_[i] = int(i);
+        std::sort(grid_order_.begin(), grid_order_.end(), [&](int a, int b) {
+            const int pa = race_->entry(size_t(a)).grid_place;
+            const int pb = race_->entry(size_t(b)).grid_place;
+            return pa != pb ? pa < pb : a < b;
+        });
+        grid_player_slot_ = 0;
+        for (size_t pos = 0; pos < n; ++pos) {
+            if (grid_order_[pos] == 0) {
+                grid_player_slot_ = int(pos);
+                break;
+            }
+        }
+        grid_scroll_ready_ = true;
+        grid_scroll_to_player();
+    }
+
+    void grid_scroll_to(int pos) {
+        const int n = int(grid_order_.size());
+        const int max_top = std::max(0, n - kGridVisibleRows);
+        const int next = std::clamp(pos, 0, max_top);
+        if (next != grid_scroll_ || grid_anim_t_ > 10.0f) {
+            grid_scroll_ = next;
+            grid_anim_t_ = 0.0f; // replay staggered slide-in animation
+        }
+    }
+
+    void grid_scroll_by(int delta) {
+        grid_scroll_to(grid_scroll_ + delta);
+    }
+
+    void grid_scroll_to_player() {
+        // Center player roughly inside the 6-row window when possible.
+        grid_scroll_to(grid_player_slot_ - 2);
+    }
+
+    void update_quick_grid(App& app, const MenuInput& m, double dt) {
+        sync_quick_grid();
+        grid_anim_t_ += float(dt);
+        if (grid_tap_timer_ > 0.0f) grid_tap_timer_ = std::max(0.0f, grid_tap_timer_ - float(dt));
+
+        // PS buttons (Triangle stays untouched as Back/Cancel in the menu runtime).
+        if (m.pressed(PadButton::Up)) grid_scroll_by(-1);
+        if (m.pressed(PadButton::Down)) grid_scroll_by(1);
+        if (m.pressed(PadButton::Square)) grid_scroll_to(0);            // Square = Top (P1)
+        if (m.pressed(PadButton::Circle)) grid_scroll_to_player();      // Circle = back to player position
+
+        // Touchscreen & pointer inputs inside the grid card.
+        using Kind = gt3r::PointerInput::Action::Kind;
+        for (const gt3r::PointerInput::Action& a : app.pointer()) {
+            if (a.kind == Kind::Wheel && grid_panel_rect_.contains(a.x, a.y)) {
+                const int step = a.wheel > 0 ? -1 : a.wheel < 0 ? 1 : 0;
+                if (step != 0) grid_scroll_by(step);
+            } else if (a.kind == Kind::Drag && grid_panel_rect_.contains(a.sx, a.sy)) {
+                const float dy = a.y - a.sy;
+                if (!grid_dragging_) {
+                    grid_dragging_ = true;
+                    grid_drag_last_y_ = a.sy;
+                    grid_drag_accum_ = 0.0f;
+                }
+                grid_drag_accum_ += (a.y - grid_drag_last_y_);
+                grid_drag_last_y_ = a.y;
+                // Swipe up (negative dy) scrolls down toward higher P numbers.
+                while (grid_drag_accum_ <= -18.0f) {
+                    grid_scroll_by(1);
+                    grid_drag_accum_ += 18.0f;
+                }
+                while (grid_drag_accum_ >= 18.0f) {
+                    grid_scroll_by(-1);
+                    grid_drag_accum_ -= 18.0f;
+                }
+                (void)dy;
+            } else if (a.kind == Kind::DragEnd) {
+                grid_dragging_ = false;
+                grid_drag_accum_ = 0.0f;
+            } else if (a.kind == Kind::Click) {
+                if (grid_sticky_active_ && grid_sticky_rect_.contains(a.x, a.y)) {
+                    grid_scroll_to_player();
+                    grid_tap_timer_ = 0.0f;
+                } else if (grid_panel_rect_.contains(a.x, a.y)) {
+                    if (grid_tap_timer_ > 0.0f) {
+                        grid_scroll_to(0); // Double tap inside grid panel = Top (P1)
+                        grid_tap_timer_ = 0.0f;
+                    } else {
+                        grid_tap_timer_ = 0.32f;
+                    }
+                }
+            }
+        }
+    }
+
+    void render_quick_grid(Ui& ui) {
+        sync_quick_grid();
+        const int n = int(grid_order_.size());
+        if (n <= kGridVisibleRows) return;
+
+        const float row_h = 22.0f;
+        const float header_h = 20.0f;
+        const float footer_h = 14.0f;
+        const float pw = 224.0f;
+        const float ph = header_h + float(kGridVisibleRows) * row_h + footer_h;
+        const float px = ui.width() - pw - 16.0f;
+        const float py = 54.0f;
+        grid_panel_rect_ = {px, py, pw, ph};
+        grid_sticky_active_ = false;
+        grid_sticky_rect_ = {};
+
+        // Panel shell
+        ui.fill_round(px, py, pw, ph, 6.0f, Color{10, 14, 22, 205});
+        ui.fill(px, py + header_h - 1.0f, pw, 1.0f, Color{255, 255, 255, 40});
+
+        // Header + compact window indicator
+        ui.text(px + 8.0f, py + 6.0f, "STARTING GRID", colors::kAccent);
+        const std::string range_txt = std::to_string(grid_scroll_ + 1) + "-" + std::to_string(std::min(n, grid_scroll_ + kGridVisibleRows)) + " / " + std::to_string(n);
+        ui.text_right(px + pw - 8.0f, py + 6.0f, range_txt, colors::kDim);
+
+        // Determine if player's row is already inside the visible 6-row range
+        const bool player_visible = (grid_player_slot_ >= grid_scroll_ && grid_player_slot_ < grid_scroll_ + kGridVisibleRows);
+        const bool pin_top = !player_visible && kGridStickyMode == GridStickyMode::Directional && grid_player_slot_ < grid_scroll_;
+        const bool pin_bottom = !player_visible && !pin_top;
+
+        for (int r = 0; r < kGridVisibleRows; ++r) {
+            bool is_sticky = false;
+            int slot = 0;
+            if (pin_top && r == 0) {
+                is_sticky = true;
+                slot = grid_player_slot_;
+            } else if (pin_bottom && r == kGridVisibleRows - 1) {
+                is_sticky = true;
+                slot = grid_player_slot_;
+            } else {
+                const int list_offset = pin_top ? (r - 1) : r;
+                slot = std::clamp(grid_scroll_ + list_offset, 0, n - 1);
+            }
+
+            const int car_entry = grid_order_[size_t(slot)];
+            const bool is_player = (car_entry == 0);
+
+            // Staggered slide-in + fade animation on scroll / open / jump
+            const float delay = float(r) * 0.025f;
+            const float p = std::clamp((grid_anim_t_ - delay) / 0.16f, 0.0f, 1.0f);
+            const float ease = 1.0f - (1.0f - p) * (1.0f - p);
+            const float slide_x = is_sticky ? 0.0f : (1.0f - ease) * 18.0f;
+            const u8 a_row = is_sticky ? 255 : u8(std::clamp(ease, 0.0f, 1.0f) * 255.0f);
+
+            const float ry = py + header_h + float(r) * row_h;
+            const float rx = px + 4.0f + slide_x;
+            const float rw = pw - 8.0f;
+
+            if (is_player) {
+                ui.fill_round(rx, ry + 2.0f, rw, row_h - 4.0f, 4.0f, Color{38, 120, 220, is_sticky ? u8(220) : u8(std::min<int>(200, a_row))});
+                if (is_sticky) { grid_sticky_active_ = true; grid_sticky_rect_ = {rx, ry + 2.0f, rw, row_h - 4.0f}; }
+            } else if (r % 2 == 1) {
+                ui.fill(rx, ry + 2.0f, rw, row_h - 4.0f, Color{255, 255, 255, u8((a_row * 16) / 255)});
+            }
+
+            const Color pos_col = is_player ? Color{255, 255, 255, a_row} : Color{colors::kAccent.r, colors::kAccent.g, colors::kAccent.b, a_row};
+            const Color name_col = is_player ? Color{255, 255, 255, a_row} : Color{colors::kText.r, colors::kText.g, colors::kText.b, a_row};
+
+            ui.text(rx + 6.0f, ry + 7.0f, std::to_string(slot + 1), pos_col);
+            const float name_max = is_player ? rw - 62.0f : rw - 34.0f;
+            ui.text(rx + 28.0f, ry + 7.0f, Ui::clip(race_->car_name(size_t(car_entry)), name_max), name_col);
+            if (is_player) ui.text_right(rx + rw - 6.0f, ry + 7.0f, is_sticky ? "YOU*" : "YOU", Color{255, 235, 130, 255});
+        }
+
+        // Subtle footer control hints
+        ui.text(px + 8.0f, py + ph - 11.0f, "D-Pad/Swipe  []/2xTap Top  O You", colors::kDim);
+    }
+
+    std::vector<int> grid_order_;
+    int grid_player_slot_ = 0;
+    int grid_scroll_ = 0;
+    bool grid_scroll_ready_ = false;
+    float grid_anim_t_ = 100.0f;
+    float grid_tap_timer_ = 0.0f;
+    bool grid_dragging_ = false;
+    float grid_drag_last_y_ = 0.0f;
+    float grid_drag_accum_ = 0.0f;
+    gt3r::UiRect grid_panel_rect_{};
+    bool grid_sticky_active_ = false;
+    gt3r::UiRect grid_sticky_rect_{};
+
     Setup setup_;
     std::unique_ptr<RaceWorld> world_;
     input::HShifter shifter_;
@@ -5333,6 +5531,7 @@ public:
                 ui.fill_round((ui.width() - w) / 2, 8, w, 20, 5, colors::kPanel);
                 ui.text_center(14, told, colors::kText);
             }
+            if (quick_grid_active()) render_quick_grid(ui);
             if (upload_question_.open()) upload_question_.render(ui);
             last_frame_ns_ = 0; // (the race's frame times count the race's frames only)
             return;
@@ -6768,6 +6967,7 @@ private:
         race_->stand(guide, is_license(sequence_) && !prologue_hud_ ? license_code() : std::string());
         guide_page_ = guide, guide_told_ = false;
         quick_ = true, option_ = false, spectator_ = false, paused_ = false;
+        grid_scroll_ready_ = false;
         if (refill) fill_quick_work(can_replay);
         else menu::quick_work(menus_->game()).set("canReplay", can_replay);
         menu::quick_work(menus_->game()).set("dispGuidePage", guide ? 1 : 0); // (Prologue's lesson: its guide film's page)
@@ -7188,6 +7388,7 @@ private:
     void update_quick(App& app, const MenuInput& m, double dt) {
         ask_best_lap(app);
         if (upload_question_.open()) return upload_question_.update(app); // (the menus wait; its button is not theirs)
+        if (quick_grid_active()) update_quick_grid(app, m, dt);
         try {
             // The Options (app/options_tiles.h): Screen and Settings ask, OK opens ours over the race.
             options_tiles_.tidy(*menus_);
