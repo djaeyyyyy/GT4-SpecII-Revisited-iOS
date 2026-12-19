@@ -94,6 +94,14 @@ struct Field::Driver {
     int enhanced_pass_car = -1;  // car currently being overtaken
     int enhanced_last_lap = 0;  // last lap checked for occasional DNF
     u32 enhanced_dnf_rng = 0;   // deterministic RNG state per driver for DNF rolls
+    // Per-driver troublesome-corner memory (fixed-size, zero heap allocation, AiMode::Enhanced only).
+    static constexpr int kTroubleSlots = 6;
+    float trouble_s[kTroubleSlots] = {};
+    u8 trouble_hits[kTroubleSlots] = {};
+    u8 trouble_count = 0;
+    u8 trouble_next = 0;
+    int trouble_last_lap = -1;
+    float last_trouble_s = -1000.0f;
 };
 
 struct Field::PrologueDrivers {
@@ -760,6 +768,16 @@ F Field::braking(Driver& d) {
     if (n == 0 && s > lap * 0.5f) n = count, changed = true;
     else if (n < count && pts[size_t(n)].dist <= s) ++n, changed = true;
     else if (n == count && s < lap * 0.5f) n = 0; // the start line crossed: no shift
+    if (pace_.ai_mode == AiMode::Enhanced) {
+        const int cur_lap = session_->state(d.car).lap;
+        if (cur_lap != d.trouble_last_lap) {
+            if (d.trouble_last_lap >= 0) {
+                for (int i = 0; i < int(d.trouble_count); ++i)
+                    if (d.trouble_hits[i] > 0) --d.trouble_hits[i];
+            }
+            d.trouble_last_lap = cur_lap;
+        }
+    }
     else if (n != 0 && n <= count && s < pts[size_t(n - 1)].dist) --n, changed = true;
     d.next = n;
     if (changed) {
@@ -849,6 +867,18 @@ F Field::braking(Driver& d) {
         // Careful Lap 1 / Turn 1: slightly wider braking margin during opening seconds on dense fields.
         const bool lap1_caution = clock_ < (3u * 60u * 30u);
         float wall_brake_mul = lap1_caution ? 0.90f : 1.0f;
+        // Troublesome-Corner Caution: extra braking margin at corners where THIS car previously hit a wall or went off.
+        if (d.trouble_count > 0 && lap > 0.0f) {
+            u8 max_hits = 0;
+            for (int i = 0; i < int(d.trouble_count); ++i) {
+                if (d.trouble_hits[i] == 0) continue;
+                float diff = d.trouble_s[i] - s;
+                if (diff < 0.0f) diff += lap;
+                if (diff >= 0.0f && diff <= 140.0f && d.trouble_hits[i] > max_hits)
+                    max_hits = d.trouble_hits[i];
+            }
+            if (max_hits > 0) wall_brake_mul *= (1.0f - 0.06f * float(max_hits));
+        }
         // Wall-closure braking assist: check 1 lookahead point along forward vector using O(1) wall_cells_ grid.
         if (c.speed.host() > 12.0f) {
             const race::CarState& st = session_->state(d.car);
@@ -2239,14 +2269,40 @@ void Field::incidents_after(Driver& d) {
     }
     // The collision step's own flags where the cars give them.
     if (bool hf, hr; session_->hits(d.car, hf, hr)) d.hit_front = hf, d.hit_rear = hr;
-    if (wall && !d.was_wall) ++d.inc.wall_hits;
+    const bool new_wall = wall && !d.was_wall;
+    if (new_wall) ++d.inc.wall_hits;
     if (car && !d.was_car) ++d.inc.car_hits;
     d.was_wall = wall, d.was_car = car;
     bool off = true;
     for (const race::WheelState& w : st.wheels)
         if (!w.on_ground || !soft_[w.material & 31]) off = false;
-    if (off && !d.was_off) ++d.inc.off_road;
+    const bool new_off = off && !d.was_off;
+    if (new_off) ++d.inc.off_road;
     d.was_off = off;
+    // Record per-car troublesome corner (merge within 45 m, cooldown > 25 m so one scrape isn't double-counted).
+    if (pace_.ai_mode == AiMode::Enhanced && (new_wall || new_off)) {
+        const float lap = lines_.lap();
+        float since = std::fabs(d.s - d.last_trouble_s);
+        if (lap > 0.0f && since > lap * 0.5f) since = lap - since;
+        if (since > 25.0f) {
+            d.last_trouble_s = d.s;
+            int slot = -1;
+            for (int i = 0; i < int(d.trouble_count); ++i) {
+                float gap = std::fabs(d.s - d.trouble_s[i]);
+                if (lap > 0.0f && gap > lap * 0.5f) gap = lap - gap;
+                if (gap <= 45.0f) { slot = i; break; }
+            }
+            if (slot >= 0) {
+                if (d.trouble_hits[slot] < 3) ++d.trouble_hits[slot];
+            } else {
+                const int idx = int(d.trouble_next);
+                d.trouble_s[idx] = d.s;
+                d.trouble_hits[idx] = 1;
+                d.trouble_next = u8((idx + 1) % Driver::kTroubleSlots);
+                if (d.trouble_count < Driver::kTroubleSlots) ++d.trouble_count;
+            }
+        }
+    }
     if (d.state == 2 && d.prev_state != 2) ++d.inc.spins;
     d.prev_state = d.state;
     if (steps_ > 600 && std::fabs(st.speed) < 5 * kKmh) d.inc.stuck_seconds += kStep;

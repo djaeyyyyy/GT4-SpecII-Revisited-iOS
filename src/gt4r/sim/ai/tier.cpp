@@ -32,7 +32,7 @@ const F kLightBrake = F::raw(0x3DCCCCCD); // 0.1
 // The brake pedal's share above which the throttle is lifted (no overlap).
 const F kBrakeOverlap = F::raw(0x3D4CCCCD); // 0.05
 // What a car over its comfort in grip may still brake with, at most (0.2).
-const F kBudgetFloor = F::raw(0x3E4CCCCD);
+const F kBudgetFloor = F::raw(0x3EE66666); // 0.45 (prevent starving brake when turning in too fast)
 
 } // namespace
 
@@ -58,14 +58,14 @@ const TierProfile& profile(AiTier t) {
     //                 brake  corner  b.spr  c.spr  grip   attack release floor  range  rise  rubber
     static const TierProfile table[kAiTiers] = {
         {F(1.00f), F(1.00f), F(0.00f), F(0.00f), F(1.00f), F(1e6f), F(1e6f), F(1.00f), F(1.0f), F(1e6f), false},
-        // Normal: earlier braking, a margin in the arcs, gentle pedals, a visible spread between drivers.
-        {F(0.88f), F(0.92f), F(0.05f), F(0.03f), F(0.80f), F(5.0f), F(7.0f), F(0.30f), F(8.0f), F(1.2f), false},
-        // Hard: the car's own pace, cleaner pedals.
-        {F(1.00f), F(0.98f), F(0.03f), F(0.02f), F(0.90f), F(8.0f), F(6.0f), F(0.25f), F(6.0f), F(1.8f), false},
-        // Aggressive: late and hard on the brake, closer to the limit, less consistent.
-        {F(1.12f), F(1.03f), F(0.06f), F(0.04f), F(0.96f), F(14.0f), F(9.0f), F(0.35f), F(5.0f), F(3.0f), false},
-        // Pro: near the limit, long trail into the apex, the smallest spread, and no rubber band.
-        {F(1.06f), F(1.01f), F(0.01f), F(0.005f), F(0.98f), F(10.0f), F(3.5f), F(0.20f), F(4.0f), F(2.2f), true},
+        // Normal: earlier braking, clear corner margin, progressive yet safe pedals.
+        {F(0.90f), F(0.92f), F(0.04f), F(0.025f), F(0.86f), F(10.0f), F(8.0f), F(0.60f), F(5.0f), F(1.4f), false},
+        // Hard: balanced pace, firm braking bite, clean exit.
+        {F(0.98f), F(0.97f), F(0.025f), F(0.015f), F(0.92f), F(14.0f), F(7.0f), F(0.65f), F(4.0f), F(2.0f), false},
+        // Aggressive: slightly later brake without overshooting GT4 racing line limits.
+        {F(1.04f), F(1.00f), F(0.04f), F(0.025f), F(0.94f), F(20.0f), F(10.0f), F(0.70f), F(3.5f), F(2.8f), false},
+        // Pro: near the limit, controlled trail into the apex, smallest spread, no rubber band.
+        {F(1.03f), F(1.00f), F(0.01f), F(0.005f), F(0.96f), F(18.0f), F(5.5f), F(0.60f), F(3.0f), F(2.3f), true},
     };
     const int i = int(t);
     return table[i >= 0 && i < kAiTiers ? i : 0];
@@ -90,8 +90,10 @@ void shape(const TierProfile& p, const PedalInput& in, PedalState& st, F& brake,
     F u = lat / p.grip_use;
     if (one < u) u = one;
     const F comfort = gt3r::ee::sqrt(one - u * u), real = gt3r::ee::sqrt(one - lat * lat);
-    const F light = real < kBudgetFloor ? real : kBudgetFloor;
-    const F budget = comfort < light ? light : comfort;
+    // Never choke braking below kBudgetFloor when the car is still meaningfully overspeeding its target.
+    const bool overspeed = (in.target + F(2.0f)) < in.speed;
+    const F floor_lim = overspeed ? kBudgetFloor : (real < kBudgetFloor ? real : kBudgetFloor);
+    const F budget = comfort < floor_lim ? floor_lim : comfort;
 
     // The brake: proportional to the speed over the target (it fades into the apex), within the budget. The proportion is
     // centred on the target (half its range above it): the program plans its braking point for the full pedal, and a pedal
