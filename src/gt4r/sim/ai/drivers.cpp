@@ -102,6 +102,10 @@ struct Field::Driver {
     u8 trouble_next = 0;
     int trouble_last_lap = -1;
     float last_trouble_s = -1000.0f;
+    // Racecraft battle & post-accident state (AiMode::Enhanced only, zero heap alloc).
+    s16 enhanced_defend_timer = 0;     // ticks left holding one-move defense
+    u8 enhanced_defend_committed = 0;  // 1 = already made defensive move before corner exit
+    s16 enhanced_rejoin_timer = 0;     // ticks remaining in safe post-accident rejoin
 };
 
 struct Field::PrologueDrivers {
@@ -1642,8 +1646,7 @@ void Field::traffic(Driver& d) {
         if (const int r2 = lines_.right(R); r2 >= 0) R = r2;
         int pick = -1;
         if (pace_.ai_mode == AiMode::Enhanced) {
-            // Milestone 2 + Wall Awareness + Anti-Divebomb: verify target side is clear of BOTH cars and guard rails,
-            // and avoid late divebomb lunges inside hard braking zones (status == 2).
+            // Milestone 2 + Wall Awareness + Anti-Divebomb / Calculated Divebomb (Aggressive/Pro) + Safe Rejoin.
             const float half_w = c.p.body_width.host() * 0.5f;
             const float wall_reach = half_w + 1.4f;
             bool left_wall = false, right_wall = false;
@@ -1655,7 +1658,8 @@ void Field::traffic(Driver& d) {
                 if (session_->ground().nearest_wall(pos_l, wall_reach, wh)) left_wall = true;
                 if (session_->ground().nearest_wall(pos_r, wall_reach, wh)) right_wall = true;
             }
-            const bool divebomb_block = (d.status == 2 && z.zone[kFront] != 0);
+            const bool allow_divebomb = (pace_.tier == AiTier::Aggressive || pace_.tier == AiTier::Pro) && d.enhanced_rejoin_timer == 0;
+            const bool divebomb_block = (d.enhanced_rejoin_timer > 0) || (d.status == 2 && z.zone[kFront] != 0 && !allow_divebomb);
             const bool left_clear = !divebomb_block && !left_wall && L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
             const bool right_clear = !divebomb_block && !right_wall && R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
             const bool want_left = d.next_kind == 1 || (d.next_kind == 0 && d.status != 3);
@@ -1688,6 +1692,33 @@ void Field::traffic(Driver& d) {
     const int around = gt3r::s8(z.zone[kFront]) + gt3r::s8(z.zone[kRight]) + gt3r::s8(z.zone[kFrontRight]) + gt3r::s8(z.zone[kFrontLeft]) +
                        gt3r::s8(z.zone[kLeft]);
     if (pace_.ai_mode == AiMode::Enhanced) {
+        if (d.enhanced_defend_timer > 0) --d.enhanced_defend_timer;
+        if (d.status == 0 && d.enhanced_defend_timer == 0) d.enhanced_defend_committed = 0;
+        // One-Move Defensive Line: on a straight when a rival is close behind, make ONE predictable move inside.
+        const bool rival_behind = (z.zone[kRear] != 0 || z.zone[kRearLeft] != 0 || z.zone[kRearRight] != 0);
+        if (d.enhanced_rejoin_timer == 0 && !z.blue_flag && d.status == 0 && rival_behind &&
+            d.enhanced_defend_committed == 0 && d.enhanced_lane_hold == 0 && d.cooldown == 0 && d.state == 0 && k::zero == d.blend) {
+            const int L = lines_.left(d.line), R = lines_.right(d.line);
+            const int def_line = (d.next_kind == 1) ? L : (d.next_kind == 2 ? R : (z.zone[kRearLeft] != 0 ? L : R));
+            if (def_line >= 0) {
+                const bool side_clear = (def_line == L)
+                    ? (z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0)
+                    : (z.zone[kRight] == 0 && z.zone[kFrontRight] == 0);
+                if (side_clear) {
+                    const race::CarState& st = session_->state(d.car);
+                    const float dir = (def_line == L) ? -1.6f : 1.6f;
+                    const Vec3 probe{st.position.x + st.right.x * dir, st.position.y, st.position.z + st.right.z * dir};
+                    RoadGround::WallHit wh;
+                    if (!session_->ground().nearest_wall(probe, c.p.body_width.host() * 0.5f + 1.2f, wh)) {
+                        request_line(d, def_line, false);
+                        d.enhanced_defend_committed = 1;
+                        d.enhanced_defend_timer = 150;
+                        d.enhanced_lane_hold = 150;
+                        d.cooldown = 180;
+                    }
+                }
+            }
+        }
         // Blue flag: lapped car yields cleanly to a clear passing line when a faster leader approaches.
         if (z.blue_flag && d.line == CourseLines::kMain && d.enhanced_lane_hold == 0 && d.cooldown == 0 && d.state == 0 && d.status == 0) {
             int L = lines_.left(d.line), R = lines_.right(d.line);
@@ -1814,6 +1845,21 @@ void Field::decide(Driver& d) {
                         const float push = (2.2f - dist) * 0.40f;
                         if (side_dot > 0.25f) a = a + F(push);
                         else if (side_dot < -0.25f) a = a - F(push);
+                    }
+                }
+                // Straight-line slipstream seeking: pull into the draft behind a car 14..52 m ahead on a clear straight.
+                if (d.status == 0 && d.enhanced_rejoin_timer == 0 && c.speed.host() > 28.0f && z.follow >= 0 && z.follow != int(d.car)) {
+                    const Cars& cars = *session_;
+                    if (size_t(z.follow) < cars.size()) {
+                        const race::CarState& ost = cars.state(size_t(z.follow));
+                        const float dx = ost.position.x - st.position.x;
+                        const float dz = ost.position.z - st.position.z;
+                        const float ahead = dx * st.forward.x + dz * st.forward.z;
+                        const float lat = dx * st.right.x + dz * st.right.z;
+                        if (ahead >= 14.0f && ahead <= 52.0f && std::fabs(lat) > 0.4f && std::fabs(lat) < 3.6f) {
+                            const float pull = std::clamp(lat * 0.35f, -1.0f, 1.0f);
+                            a = a + F(pull);
+                        }
                     }
                 }
             } else {
@@ -2056,6 +2102,11 @@ void Field::decide(Driver& d) {
             const float cur_b = d.brake.host();
             if (d.enhanced_brake_ratio > cur_b) d.brake = F(d.enhanced_brake_ratio);
             if (d.enhanced_brake_ratio > 0.1f) d.throttle = F();
+        }
+        if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_rejoin_timer > 0) {
+            --d.enhanced_rejoin_timer;
+            // Ease back on throttle while re-entering after a spin, wall hit, or off-track excursion.
+            d.throttle = d.throttle * F(0.55f);
         }
         if (pace_.tier != AiTier::Exact && d.control == 2 && d.kind == 0 && d.state == 0 && d.pit == 0) {
             // (tier.h) the pedals as the tier drives them: grip-capped, trailing into the arc, throttle eased out of it.
@@ -2303,8 +2354,19 @@ void Field::incidents_after(Driver& d) {
             }
         }
     }
-    if (d.state == 2 && d.prev_state != 2) ++d.inc.spins;
+    const bool new_spin = (d.state == 2 && d.prev_state != 2);
+    if (new_spin) ++d.inc.spins;
     d.prev_state = d.state;
+    // Post-accident safe rejoin window (~3 s at 60 Hz) + optional severe-crash DNF when ai_dnf is enabled.
+    if (pace_.ai_mode == AiMode::Enhanced && (new_wall || new_off || new_spin)) {
+        d.enhanced_rejoin_timer = 180;
+        if (pace_.ai_dnf && new_wall && !session_->finished(d.car) && (st.contact > 0.72f || (d.inc.wall_hits >= 2 && std::fabs(st.speed) > 35.0f))) {
+            if (d.enhanced_dnf_rng == 0) d.enhanced_dnf_rng = u32((d.index + 1) * 2654435761u) ^ u32(clock_ + 29u);
+            d.enhanced_dnf_rng = d.enhanced_dnf_rng * 1664525u + 1013904223u;
+            const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
+            if (roll < 0.12f) finish(d.car, 1);
+        }
+    }
     if (steps_ > 600 && std::fabs(st.speed) < 5 * kKmh) d.inc.stuck_seconds += kStep;
 }
 
