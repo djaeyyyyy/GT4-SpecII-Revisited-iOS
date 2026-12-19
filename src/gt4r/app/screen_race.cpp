@@ -8458,7 +8458,8 @@ private:
             if (actual != r) {
                 ui.fill_round(pos_x, ry + 3.0f, pos_w, row_step - 6.0f, 3.0f, Color{14, 16, 22, 235});
                 const Color col = (actual == grid_player_slot_) ? Color{255, 200, 70, 255} : Color{235, 238, 244, 255};
-                ui.text_center_at(pos_x + pos_w * 0.5f, ry + row_step * 0.5f - 4.0f, std::to_string(actual + 1), col);
+                const std::string num = std::to_string(actual + 1);
+                ui.text(pos_x + (pos_w - Ui::text_width(num)) * 0.5f, ry + row_step * 0.5f - 4.0f, num, col);
             }
         }
     }
