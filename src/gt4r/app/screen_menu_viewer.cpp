@@ -739,11 +739,14 @@ private:
                 draw_trail(tp, ps, frozen);
                 if (cursor_trails) draw_cursor(0, ps);
                 SDL_SetRenderTarget(r, before);
-                if (wide_fill) draw_side_blur(r, page_picture_, x, scale, ui.width(), float(Ui::kHeight));
-                const SDL_FRect dst{x, 0, 640 * scale, 480 * scale};
-                SDL_SetTextureBlendMode(page_picture_, SDL_BLENDMODE_NONE);
-                SDL_SetTextureAlphaMod(page_picture_, 255);
-                SDL_RenderTexture(r, page_picture_, nullptr, &dst);
+                if (wide_fill) {
+                    draw_wide_feathered_page(r, page_picture_, x, scale, ui.width(), float(Ui::kHeight));
+                } else {
+                    const SDL_FRect dst{x, 0, 640 * scale, 480 * scale};
+                    SDL_SetTextureBlendMode(page_picture_, SDL_BLENDMODE_NONE);
+                    SDL_SetTextureAlphaMod(page_picture_, 255);
+                    SDL_RenderTexture(r, page_picture_, nullptr, &dst);
+                }
                 if (hold) loading_->keep(page_picture_);
             }
             if (cursor && !cursor_trails) draw_cursor(x, scale);
@@ -1192,14 +1195,19 @@ private:
         return t != nullptr;
     }
 
-    // ---- Opsi C full-screen smooth ambient blur/extend for 4:3 menus (no darkening, seamless color match) ---------------
-    void draw_side_blur(SDL_Renderer* r, SDL_Texture* src, float x, float scale, float ui_w, float ui_h) {
-        if (!src || x <= 0.5f) return;
-        // Two-stage hardware bilinear downsample (full -> 64x48 -> 24x18) produces a silky-smooth ambient blur
-        // without pixelation or custom shaders (very light on iPhone 13 GPU).
-        const int mw = 64, mh = 48;
-        const int bw = 24, bh = 18;
-        if (!page_target(side_blur_mid_, mw, mh) || !page_target(side_blur_, bw, bh)) return;
+    // ---- Opsi C seamless full-screen cover blur + per-vertex feathered 4:3 center (matches reference screenshot) -------
+    void draw_wide_feathered_page(SDL_Renderer* r, SDL_Texture* src, float x, float scale, float ui_w, float ui_h) {
+        if (!src) return;
+        // 1. Multi-stage hardware bilinear downsample (full -> 96x72 -> 40x30) for a silky, smooth Gaussian-like blur.
+        const int mw = 96, mh = 72;
+        const int bw = 40, bh = 30;
+        if (!page_target(side_blur_mid_, mw, mh) || !page_target(side_blur_, bw, bh)) {
+            const SDL_FRect dst{x, 0.0f, 640.0f * scale, 480.0f * scale};
+            SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+            SDL_SetTextureAlphaMod(src, 255);
+            SDL_RenderTexture(r, src, nullptr, &dst);
+            return;
+        }
 
         SDL_Texture* prev = SDL_GetRenderTarget(r);
         SDL_SetRenderTarget(r, side_blur_mid_);
@@ -1216,23 +1224,57 @@ private:
         SDL_RenderTexture(r, side_blur_mid_, nullptr, nullptr);
         SDL_SetRenderTarget(r, prev);
 
-        const float center_w = 640.0f * scale;
-        const float right_x = x + center_w;
-        const float right_w = std::max(0.0f, ui_w - right_x);
-
-        // Sample the outer edge bands at full vertical height so top-to-bottom colors match seamlessly.
-        const float slice_w = float(bw) * 0.14f;
-        const SDL_FRect src_l{0.0f, 0.0f, slice_w, float(bh)};
-        const SDL_FRect src_r{float(bw) - slice_w, 0.0f, slice_w, float(bh)};
-        const SDL_FRect dst_l{0.0f, 0.0f, x + 2.0f, ui_h};
-        const SDL_FRect dst_r{right_x - 2.0f, 0.0f, right_w + 2.0f, ui_h};
-
-        // No darkening / no black wash: keep pure native edge brightness & color harmony.
+        // 2. Full-screen aspect-fill (cover) draw of the blurred background — zero darkening, exact silhouette continuity.
+        const float bg_w = ui_w;
+        const float bg_h = bg_w * (480.0f / 640.0f);
+        const float bg_y = (ui_h - bg_h) * 0.5f;
+        const SDL_FRect bg_dst{0.0f, bg_y, bg_w, bg_h};
         SDL_SetTextureBlendMode(side_blur_, SDL_BLENDMODE_NONE);
         SDL_SetTextureAlphaMod(side_blur_, 255);
         SDL_SetTextureColorMod(side_blur_, 255, 255, 255);
-        SDL_RenderTexture(r, side_blur_, &src_l, &dst_l);
-        if (right_w > 0.5f) SDL_RenderTexture(r, side_blur_, &src_r, &dst_r);
+        SDL_RenderTexture(r, side_blur_, nullptr, &bg_dst);
+
+        // 3. Draw sharp 4:3 center with hardware-interpolated feathered left & right edges (alpha 0 -> 1)
+        //    so there is ZERO hard vertical border line between center and blurred background.
+        const float center_w = 640.0f * scale;
+        const float center_h = 480.0f * scale;
+        const float feather_px = 46.0f * scale; // ~7% of 4:3 width on each side
+        const float feather_u = 46.0f / 640.0f;
+
+        // Solid crisp inner core
+        const SDL_FRect src_mid{float(src->w) * feather_u, 0.0f, float(src->w) * (1.0f - 2.0f * feather_u), float(src->h)};
+        const SDL_FRect dst_mid{x + feather_px, 0.0f, center_w - 2.0f * feather_px, center_h};
+        SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(src, 255);
+        SDL_RenderTexture(r, src, &src_mid, &dst_mid);
+
+        // Feathered left & right edge bands (1 GPU draw call each, pure vertex alpha ramp)
+        SDL_SetTextureBlendMode(src, SDL_BLENDMODE_BLEND);
+        const SDL_FColor c0{1.0f, 1.0f, 1.0f, 0.0f};
+        const SDL_FColor c1{1.0f, 1.0f, 1.0f, 1.0f};
+
+        const SDL_Vertex left_v[6] = {
+            {{x, 0.0f}, c0, {0.0f, 0.0f}},
+            {{x + feather_px, 0.0f}, c1, {feather_u, 0.0f}},
+            {{x + feather_px, center_h}, c1, {feather_u, 1.0f}},
+            {{x, 0.0f}, c0, {0.0f, 0.0f}},
+            {{x + feather_px, center_h}, c1, {feather_u, 1.0f}},
+            {{x, center_h}, c0, {0.0f, 1.0f}},
+        };
+        SDL_RenderGeometry(r, src, left_v, 6, nullptr, 0);
+
+        const float rx0 = x + center_w - feather_px;
+        const float rx1 = x + center_w;
+        const float ru0 = 1.0f - feather_u;
+        const SDL_Vertex right_v[6] = {
+            {{rx0, 0.0f}, c1, {ru0, 0.0f}},
+            {{rx1, 0.0f}, c0, {1.0f, 0.0f}},
+            {{rx1, center_h}, c0, {1.0f, 1.0f}},
+            {{rx0, 0.0f}, c1, {ru0, 0.0f}},
+            {{rx1, center_h}, c0, {1.0f, 1.0f}},
+            {{rx0, center_h}, c1, {ru0, 1.0f}},
+        };
+        SDL_RenderGeometry(r, src, right_v, 6, nullptr, 0);
     }
 
     // ---- Native Quick Race entry on Title (TopRoot) & 2x2 Arcade-style selection ------------------------------------
