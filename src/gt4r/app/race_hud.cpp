@@ -829,29 +829,47 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             SDL_Texture*& atlas = m.atlases[{f.font, f.variant}];
             if (!atlas) atlas = m.make_texture(menu::shown_atlas(*f.font, f.variant));
             if (atlas) {
+                float aw = 1.0f, ah = 1.0f;
+                SDL_GetTextureSize(atlas, &aw, &ah);
                 menu::TextStyle st;
                 st.font = f.font;
                 if (const auto it = m.spacing.find(f.font->name); it != m.spacing.end()) st.spacing = it->second;
-                st.scale_x = 0.96f;
-                st.scale_y = 1.02f;
+                st.scale_x = 1.04f;
+                st.scale_y = 1.12f;
                 for (int k = 0; k < 6; ++k) {
                     if (!has_row_icon[k] || row_icon_a[k] <= 0.01f) continue;
                     const float a = row_icon_a[k] * (k == 5 ? s6_ease : 1.0f);
                     const float dx = (k == 5) ? s6_dx : 0.0f;
                     const std::string num = std::to_string(pos_offset + k + 1);
-                    const float box_w = 44.0f, box_h = 26.0f;
-                    // Right-align cleanly under "pos." with a crisp gap before the car icon bumper.
-                    const float box_x = row_icon_x[k] - 74.0f + dx;
-                    const float box_y = row_icon_y[k] - 11.0f;
+                    const float box_w = 42.0f, box_h = 28.0f;
+                    // Right-align cleanly under "pos." with a crisp breathing gap before the left bumper of the car icon.
+                    const float box_x = row_icon_x[k] - 88.0f + dx;
+                    const float box_y = row_icon_y[k] - 13.0f;
                     const menu::TextLayout lay = menu::layout_menu_text_in(num, st, box_x, box_y, box_w, box_h, 2);
                     const bool is_player = (k == player_vis_slot);
-                    SDL_SetTextureColorMod(atlas, is_player ? 255 : 235, is_player ? 196 : 235, is_player ? 54 : 235);
-                    SDL_SetTextureAlphaMod(atlas, u8(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+                    const SDL_FColor col{
+                        is_player ? 1.0f : 0.94f,
+                        is_player ? 0.77f : 0.94f,
+                        is_player ? 0.21f : 0.94f,
+                        std::clamp(a, 0.0f, 1.0f)
+                    };
+                    SDL_SetTextureColorMod(atlas, 255, 255, 255);
+                    SDL_SetTextureAlphaMod(atlas, 255);
                     for (const menu::PlacedGlyph& g : lay.glyphs) {
                         if (!g.sw || !g.sh || !g.font) continue;
-                        SDL_FRect src{float(g.sx), float(g.sy), float(g.sw), float(g.sh)};
-                        const SDL_FRect dst = to_ui({g.x, g.y, g.w, g.h});
-                        shape::render_texture(m.r, atlas, &src, &dst);
+                        const float u0 = float(g.sx) / aw, v0 = float(g.sy) / ah;
+                        const float u1 = float(g.sx + g.sw) / aw, v1 = float(g.sy + g.sh) / ah;
+                        // Match GT4's native italic slant on the Results position column.
+                        const float shear = g.h * 0.22f;
+                        const SDL_FPoint p0 = to_ui(g.x + shear, g.y);
+                        const SDL_FPoint p1 = to_ui(g.x + g.w + shear, g.y);
+                        const SDL_FPoint p2 = to_ui(g.x + g.w - shear * 0.35f, g.y + g.h);
+                        const SDL_FPoint p3 = to_ui(g.x - shear * 0.35f, g.y + g.h);
+                        const SDL_Vertex verts[6] = {
+                            {p0, col, {u0, v0}}, {p1, col, {u1, v0}}, {p2, col, {u1, v1}},
+                            {p0, col, {u0, v0}}, {p2, col, {u1, v1}}, {p3, col, {u0, v1}},
+                        };
+                        SDL_RenderGeometry(m.r, atlas, verts, 6, nullptr, 0);
                     }
                 }
             }

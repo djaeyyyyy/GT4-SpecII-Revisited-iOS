@@ -434,7 +434,7 @@ public:
 
 private:
     void release_pictures() {
-        for (SDL_Texture** t : {&held_, &trail_, &built_, &page_picture_, &side_blur_})
+        for (SDL_Texture** t : {&held_, &trail_, &built_, &page_picture_, &side_blur_, &side_blur_mid_})
             if (*t) SDL_DestroyTexture(*t), *t = nullptr;
     }
     // Another screen over the menus (a race, a photo shoot, the saves, our controls): they are not drawn under it, so
@@ -1192,43 +1192,47 @@ private:
         return t != nullptr;
     }
 
-    // ---- Opsi C full-screen blur/extend for 4:3 menus ---------------------------------------------------------------
+    // ---- Opsi C full-screen smooth ambient blur/extend for 4:3 menus (no darkening, seamless color match) ---------------
     void draw_side_blur(SDL_Renderer* r, SDL_Texture* src, float x, float scale, float ui_w, float ui_h) {
         if (!src || x <= 0.5f) return;
-        const int bw = 128, bh = 96;
-        if (!page_target(side_blur_, bw, bh)) return;
+        // Two-stage hardware bilinear downsample (full -> 64x48 -> 24x18) produces a silky-smooth ambient blur
+        // without pixelation or custom shaders (very light on iPhone 13 GPU).
+        const int mw = 64, mh = 48;
+        const int bw = 24, bh = 18;
+        if (!page_target(side_blur_mid_, mw, mh) || !page_target(side_blur_, bw, bh)) return;
+
         SDL_Texture* prev = SDL_GetRenderTarget(r);
-        SDL_SetRenderTarget(r, side_blur_);
+        SDL_SetRenderTarget(r, side_blur_mid_);
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-        SDL_RenderClear(r);
         SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
         SDL_SetTextureAlphaMod(src, 255);
+        SDL_SetTextureColorMod(src, 255, 255, 255);
         SDL_RenderTexture(r, src, nullptr, nullptr);
+
+        SDL_SetRenderTarget(r, side_blur_);
+        SDL_SetTextureBlendMode(side_blur_mid_, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(side_blur_mid_, 255);
+        SDL_SetTextureColorMod(side_blur_mid_, 255, 255, 255);
+        SDL_RenderTexture(r, side_blur_mid_, nullptr, nullptr);
         SDL_SetRenderTarget(r, prev);
 
         const float center_w = 640.0f * scale;
         const float right_x = x + center_w;
         const float right_w = std::max(0.0f, ui_w - right_x);
-        const float slice_w = float(bw) * 0.18f;
-        const float zoom_y = float(bh) * 0.05f;
-        const SDL_FRect src_l{0.0f, zoom_y, slice_w, float(bh) - 2.0f * zoom_y};
-        const SDL_FRect src_r{float(bw) - slice_w, zoom_y, slice_w, float(bh) - 2.0f * zoom_y};
+
+        // Sample the outer edge bands at full vertical height so top-to-bottom colors match seamlessly.
+        const float slice_w = float(bw) * 0.14f;
+        const SDL_FRect src_l{0.0f, 0.0f, slice_w, float(bh)};
+        const SDL_FRect src_r{float(bw) - slice_w, 0.0f, slice_w, float(bh)};
         const SDL_FRect dst_l{0.0f, 0.0f, x + 2.0f, ui_h};
         const SDL_FRect dst_r{right_x - 2.0f, 0.0f, right_w + 2.0f, ui_h};
 
+        // No darkening / no black wash: keep pure native edge brightness & color harmony.
         SDL_SetTextureBlendMode(side_blur_, SDL_BLENDMODE_NONE);
         SDL_SetTextureAlphaMod(side_blur_, 255);
-        SDL_SetTextureColorMod(side_blur_, 190, 190, 195);
+        SDL_SetTextureColorMod(side_blur_, 255, 255, 255);
         SDL_RenderTexture(r, side_blur_, &src_l, &dst_l);
         if (right_w > 0.5f) SDL_RenderTexture(r, side_blur_, &src_r, &dst_r);
-        SDL_SetTextureColorMod(side_blur_, 255, 255, 255);
-
-        // Soft translucent dark wash so the sharp 4:3 center separates cleanly.
-        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(r, 0, 0, 0, 88);
-        SDL_RenderFillRect(r, &dst_l);
-        if (right_w > 0.5f) SDL_RenderFillRect(r, &dst_r);
     }
 
     // ---- Native Quick Race entry on Title (TopRoot) & 2x2 Arcade-style selection ------------------------------------
@@ -1281,6 +1285,10 @@ private:
             const std::string t = w->data.text("text");
             if (t.find("Gran Turismo") != std::string::npos) return true;
         }
+        // Also match if widget is Replay Theater / Movie / bottom title entry so Down always reaches Quick Race cleanly.
+        if (f->name.find("Replay") != std::string::npos || f->name.find("Theater") != std::string::npos ||
+            f->name.find("Option") != std::string::npos)
+            return true;
         return false;
     }
     void launch_qr_slot(App& app, int slot) {
@@ -1359,27 +1367,36 @@ private:
     }
     void draw_qr_top_item(Ui& ui, float x, float scale) {
         (void)ui;
-        const std::shared_ptr<LiveWidget> ref = find_gt_mode_label();
-        if (!ref || !runtime_->project()) return;
-        const menu::Rect r = ref->data.rect("geometry").value_or(menu::Rect{180, 390, 280, 28});
-        const float item_w = std::max(r.w, 200.0f);
-        const float item_h = 20.0f;
+        std::shared_ptr<LiveWidget> ref = find_gt_mode_label();
+        menu::Project* proj = ref ? runtime_->project() : nullptr;
+        std::string page_name = (ref && runtime_->current_page()) ? runtime_->current_page()->name : std::string();
+        if (!ref) {
+            if (std::optional<GameButton> g = game_button()) {
+                ref = g->button->child(g->label);
+                proj = g->files;
+                page_name = g->page;
+            }
+        }
+        const float item_w = 200.0f;
+        const float item_h = 22.0f;
         const float px = x + (320.0f - item_w * 0.5f) * scale;
-        const float page_y = 422.0f; // cleanly below Replay Theater and above copyright line
+        const float page_y = 414.0f; // cleanly below GT Mode / Replay Theater and above copyright line
         qr_top_rect_ = {px, page_y * scale, item_w * scale, item_h * scale};
 
-        LiveWidget c;
-        c.data = ref->data;
-        c.set_property("x", script::Value::number(0));
-        c.set_property("y", script::Value::number(0));
-        c.set_property("w", script::Value::number(item_w));
-        c.set_property("h", script::Value::number(item_h));
-        c.set_property("text", script::Value::string("Quick Race"));
-        c.set_property("align", script::Value::integer(4));
-        c.set_property("adjust_scale", script::Value::integer(1));
-        c.set_property("visible", script::Value::integer(1));
-        c.set_property("opacity", script::Value::number(qr_top_selected_ ? 1.0 : 0.42));
-        live_drawer_->draw_at(*runtime_->project(), runtime_->current_page()->name, c, px, page_y * scale, scale);
+        if (ref && proj && !page_name.empty()) {
+            LiveWidget c;
+            c.data = ref->data;
+            c.set_property("x", script::Value::number(0));
+            c.set_property("y", script::Value::number(0));
+            c.set_property("w", script::Value::number(item_w));
+            c.set_property("h", script::Value::number(item_h));
+            c.set_property("text", script::Value::string("Quick Race"));
+            c.set_property("align", script::Value::integer(4));
+            c.set_property("adjust_scale", script::Value::integer(1));
+            c.set_property("visible", script::Value::integer(1));
+            c.set_property("opacity", script::Value::number(qr_top_selected_ ? 1.0 : 0.72));
+            live_drawer_->draw_at(*proj, page_name, c, px, page_y * scale, scale);
+        }
     }
     void draw_qr_overlay(Ui& ui, float x, float scale) {
         static const char* kTitles[4] = {"Custom Mode", "Gran Turismo Mode", "Mission Mode", "LAN Mode"};
@@ -1554,7 +1571,8 @@ private:
     menu::PointerDrag drag_;
     float page_x_ = 0, page_scale_ = 0;
     SDL_Texture* page_picture_ = nullptr; // the pages as a picture, while something needs it
-    SDL_Texture* side_blur_ = nullptr;    // Opsi C downsampled blurred sidebars for widescreen displays
+    SDL_Texture* side_blur_ = nullptr;     // Opsi C smooth ambient blur target (24x18)
+    SDL_Texture* side_blur_mid_ = nullptr; // Opsi C intermediate downsample target (64x48)
     bool qr_top_selected_ = false;        // native Quick Race row selected under Gran Turismo Mode
     bool qr_overlay_ = false;             // 2x2 native Quick Race mode selection overlay open
     int qr_sel_ = 0;                      // active slot in 2x2 Quick Race grid (0..3)

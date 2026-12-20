@@ -261,7 +261,18 @@ public:
             page_header(app, ui, "QUICK RACE", "Save the custom race");
             return keys_.draw(ui, typed_text_);
         }
-        page_header(app, ui, "QUICK RACE", title(p));
+        const char* hdr_label = start_ == QuickRaceStart::Custom ? "CUSTOM MODE"
+                              : start_ == QuickRaceStart::GtMode ? "GRAN TURISMO MODE"
+                              : start_ == QuickRaceStart::Missions ? "MISSION MODE"
+                              : "QUICK RACE";
+        page_header(app, ui, hdr_label, title(p));
+        // Native GT4-style translucent dark slate glass panels for the list & info sidebar.
+        ui.fill(14, 24, 422, 17 * 18 + 9, Color{14, 18, 26, 215});
+        ui.fill(14, 24, 422, 1, Color{180, 192, 210, 95});
+        ui.fill(14, 24 + 17 * 18 + 8, 422, 1, Color{180, 192, 210, 75});
+        ui.fill(440, 24, 186, 17 * 18 + 9, Color{14, 18, 26, 200});
+        ui.fill(440, 24, 186, 1, Color{180, 192, 210, 95});
+        ui.fill(440, 24 + 17 * 18 + 8, 186, 1, Color{180, 192, 210, 75});
         p.rows.render(ui, {20, 28, 410, 17 * 18 + 1});
         float y = 34;
         const auto line = [&](const std::string& t, Color c = colors::kText) {
@@ -283,8 +294,14 @@ public:
             y += 8;
             line("The opponents drive as Arcade's single race has them: the game sets no skill per driver (Arcade's difficulty chooses which cars race). Fill the grid like Arcade draws them at a level, or choose each car.", colors::kDim);
             if (typing_) y += 8, line("Type a name, then Enter.", colors::kAccent), line(typed_text_ + "_", colors::kText);
-        } else if (p.kind == Page::Top)
-            line("Any event of the game with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
+        } else if (p.kind == Page::Top) {
+            if (start_ == QuickRaceStart::GtMode)
+                line("Gran Turismo Mode events with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
+            else if (start_ == QuickRaceStart::Missions)
+                line("Jump directly into GT4 Driving Missions with zero save changes.", colors::kDim);
+            else
+                line("Any event of the game with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
+        }
         if (p.kind == Page::Setup) {
             line("The event's entry rules are not asked for. The results are not kept in your game.", colors::kDim);
         }
