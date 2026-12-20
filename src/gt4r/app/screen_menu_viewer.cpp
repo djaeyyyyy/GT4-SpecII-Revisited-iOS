@@ -739,7 +739,7 @@ private:
                 draw_trail(tp, ps, frozen);
                 if (cursor_trails) draw_cursor(0, ps);
                 SDL_SetRenderTarget(r, before);
-                if (wide_fill) draw_side_blur(r, page_picture_, x, scale, float(Ui::kWidth), float(Ui::kHeight));
+                if (wide_fill) draw_side_blur(r, page_picture_, x, scale, ui.width(), float(Ui::kHeight));
                 const SDL_FRect dst{x, 0, 640 * scale, 480 * scale};
                 SDL_SetTextureBlendMode(page_picture_, SDL_BLENDMODE_NONE);
                 SDL_SetTextureAlphaMod(page_picture_, 255);
@@ -769,7 +769,7 @@ private:
             }
             if (const float cover = runtime_->fade_cover(); cover > 0) {
                 const float cx = wide_fill ? 0.0f : x;
-                const float cw = wide_fill ? float(Ui::kWidth) : 640 * scale;
+                const float cw = wide_fill ? ui.width() : 640 * scale;
                 ui.fill(cx, 0, cw, 480 * scale, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
             }
             if (loading_) loading_->draw(x, scale);
@@ -783,8 +783,8 @@ private:
                     for (const std::string& line : Ui::wrap(log[i], x - 4)) ui.text(2, y, line, colors::kBad), y += 12;
         }
         if (on_gt4_title()) {
-            draw_qr_top_item(ui, x, scale);
             if (qr_overlay_) draw_qr_overlay(ui, x, scale);
+            else draw_qr_top_item(ui, x, scale);
         }
         if (player_ && !qr_overlay_) draw_menu_button(ui, x, scale);
         const size_t lines = player_ ? 0 : std::min<size_t>(log.size(), 26);
@@ -1214,8 +1214,8 @@ private:
         const float zoom_y = float(bh) * 0.05f;
         const SDL_FRect src_l{0.0f, zoom_y, slice_w, float(bh) - 2.0f * zoom_y};
         const SDL_FRect src_r{float(bw) - slice_w, zoom_y, slice_w, float(bh) - 2.0f * zoom_y};
-        const SDL_FRect dst_l{0.0f, 0.0f, x + 1.0f, ui_h};
-        const SDL_FRect dst_r{right_x - 1.0f, 0.0f, right_w + 1.0f, ui_h};
+        const SDL_FRect dst_l{0.0f, 0.0f, x + 2.0f, ui_h};
+        const SDL_FRect dst_r{right_x - 2.0f, 0.0f, right_w + 2.0f, ui_h};
 
         SDL_SetTextureBlendMode(side_blur_, SDL_BLENDMODE_NONE);
         SDL_SetTextureAlphaMod(side_blur_, 255);
@@ -1362,10 +1362,10 @@ private:
         const std::shared_ptr<LiveWidget> ref = find_gt_mode_label();
         if (!ref || !runtime_->project()) return;
         const menu::Rect r = ref->data.rect("geometry").value_or(menu::Rect{180, 390, 280, 28});
-        const float item_w = std::max(r.w, 220.0f);
-        const float item_h = std::max(r.h, 24.0f);
+        const float item_w = std::max(r.w, 200.0f);
+        const float item_h = 20.0f;
         const float px = x + (320.0f - item_w * 0.5f) * scale;
-        const float page_y = std::clamp((r.y + item_h + 2.0f), 392.0f, 444.0f);
+        const float page_y = 422.0f; // cleanly below Replay Theater and above copyright line
         qr_top_rect_ = {px, page_y * scale, item_w * scale, item_h * scale};
 
         LiveWidget c;
@@ -1390,7 +1390,7 @@ private:
             "LAN Mode: Race over local network or internet in Multi-LAN Race",
         };
         // Full-screen translucent wash so the live disc background shows softly behind the native 2x2 grid.
-        ui.fill(0, 0, float(Ui::kWidth), float(Ui::kHeight), Color{10, 14, 22, 185});
+        ui.fill(0, 0, ui.width(), float(Ui::kHeight), Color{10, 14, 22, 185});
 
         // Native font widget template from the current disc page (fallback: ConfirmDialog label).
         std::shared_ptr<LiveWidget> label_ref = find_gt_mode_label();
@@ -1493,7 +1493,7 @@ private:
         }
 
         // Bottom bar description (native italic font).
-        ui.fill(0, 444.0f * scale, float(Ui::kWidth), 36.0f * scale, Color{0, 0, 0, 210});
+        ui.fill(0, 444.0f * scale, ui.width(), 36.0f * scale, Color{0, 0, 0, 210});
         draw_native_text(kDescs[qr_sel_], x + 20.0f * scale, 450.0f * scale, 600.0f * scale, 24.0f * scale, 0.95f);
     }
 

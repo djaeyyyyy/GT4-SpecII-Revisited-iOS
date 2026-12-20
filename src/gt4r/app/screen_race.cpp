@@ -4820,6 +4820,7 @@ public:
         if (editor_) return gt3r::TouchLayout::None; // (the editor is tapped and dragged directly)
         if (export_) return gt3r::TouchLayout::None;  // (a video export: its panel is tapped to stop it)
         if (race_ && free_photo_ && !export_setup_) return gt3r::TouchLayout::Photo;
+        if (pit_open_ && pit_ && race_ && !race_->replaying()) return gt3r::TouchLayout::Menu;
         return !race_ ? gt3r::TouchLayout::None : playing() ? gt3r::TouchLayout::Driving : gt3r::TouchLayout::Menu;
     }
     bool touch_nitrous() const override { return playing() && race_->world().nitrous_share(0).has_value(); } // (its meter shown)
@@ -4828,7 +4829,7 @@ public:
         return {.ghost = race_->ghost_to_switch(), .line = race_->line_to_switch(), .ghost_off = race_->ghost_off(), .line_off = race_->line_off()};
     }
     // The pit stop menu's items, tapped over the driving controls (its look-round's open screen, the steering zone).
-    bool takes_touch(float x, float y) const override { return pit_open_ && pit_ && !race_->replaying(); }
+    bool takes_touch(float x, float y) const override { return false; }
     bool touch_top_row() const override { return race_ != nullptr; } // (its display's top corners under the menu layout's buttons)
     // A replay, a demonstration or a Prologue lesson's guide film watched: not a pause, a quick menu, the results or a replay
     // held still, which are used.
@@ -5024,20 +5025,19 @@ public:
                 race::ResultBoard& board = race_->board();
                 board.follow(race_->flow());
                 const bool paged_results = !is_license(sequence_) && points_phase_ == 0 && board.rows().size() > 6;
-                const int page_count = paged_results ? int((board.rows().size() + 5) / 6) : 1;
-                auto goto_result_page = [&](int next_page) {
-                    result_page_ = std::clamp(next_page, 0, page_count - 1);
+                const int max_offset = paged_results ? int(board.rows().size()) - 6 : 0;
+                auto goto_result_offset = [&](int next_off) {
+                    result_page_ = std::clamp(next_off, 0, max_offset);
                     result_page_timer_ = 0.0f;
                     result_exit_ = false;
-                    result_->restart();
                     board.touch();
                 };
                 if (paged_results) {
                     result_page_timer_ += float(dt);
-                    if (m.vertical() < 0 && result_page_ > 0) goto_result_page(result_page_ - 1);
-                    else if (m.vertical() > 0 && result_page_ + 1 < page_count) goto_result_page(result_page_ + 1);
+                    if (m.vertical() < 0 && result_page_ > 0) goto_result_offset(result_page_ - 1);
+                    else if (m.vertical() > 0 && result_page_ < max_offset) goto_result_offset(result_page_ + 1);
                     else if (m.pressed(PadButton::Cross) && !online_) {
-                        if (result_page_ + 1 < page_count) goto_result_page(result_page_ + 1);
+                        if (result_page_ < max_offset) goto_result_offset(result_page_ + 1);
                         else result_->key(0x20);
                     }
                 } else {
@@ -5049,10 +5049,11 @@ public:
                     if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
                 }
                 result_->advance(float(dt));
-                // Hold transition to replay until ALL result pages have animated in (~5.5 s each).
-                if (paged_results && result_page_ + 1 < page_count) {
-                    if (result_exit_ || result_page_timer_ >= 5.5f) {
-                        goto_result_page(result_page_ + 1);
+                // Smooth 1-row sliding window: hold top row 1..6 briefly (~2.4s), then advance 1 row every ~1.1s.
+                if (paged_results && result_page_ < max_offset) {
+                    const float step_hold = (result_page_ == 0) ? 2.4f : 1.1f;
+                    if (result_exit_ || result_page_timer_ >= step_hold) {
+                        goto_result_offset(result_page_ + 1);
                     }
                 }
                 // (an online race's page stays until the players leave it: the movie's own end starts it again)
@@ -5452,13 +5453,13 @@ public:
                                              int row = std::atoi(e.name.c_str() + 12) - 1;
                                              // (a points page's row: the car whose name it shows)
                                              if (points_phase_ >= 2 && row >= 0 && size_t(row) < ranking_shown_.size()) row = int(ranking_shown_[size_t(row)]);
-                                             else if (points_phase_ == 0 && rows.size() > 6 && row >= 0 && row < 6) row += result_page_ * 6;
+                                             else if (points_phase_ == 0 && rows.size() > 6 && row >= 0 && row < 6) row += result_page_;
                                              if (row >= 0 && size_t(row) < rows.size() && rows[size_t(row)].car >= 0) icons.push_back({size_t(rows[size_t(row)].car), e.x, e.y, e.opacity});
                                          }
                                      }
                                      race_->draw_icons(ui, RaceHud::canvas(), icons);
                                  },
-                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ * 6 : 0);
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ : 0);
             }
             // The plain page only where the disc has no results movie: the frame the car finishes in, its movie is not open
             // yet (the next update opens it), and nothing is drawn in its place.
@@ -5530,7 +5531,6 @@ public:
         }
         if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) {
             hud_->draw_movie(*pit_movie_, *pit_);
-            render_pit_touch_bar(ui);
         }
         if (online_) {
             const bool host = gt3r::net::online().is_host();
@@ -7959,7 +7959,7 @@ private:
             for (char& c : n) c = char(std::toupper(static_cast<unsigned char>(c)));
             race::ResultBoard& board = race_->board();
             const int i = args.empty() ? -1 : int(args[0].to_number());
-            const int page_base = (points_phase_ == 0 && board.rows().size() > 6) ? result_page_ * 6 : 0;
+            const int page_base = (points_phase_ == 0 && board.rows().size() > 6) ? result_page_ : 0;
             const int row_idx = i >= 0 ? page_base + i : -1;
             const race::ResultBoard::Row* row = row_idx >= 0 && size_t(row_idx) < board.rows().size() ? &board.rows()[size_t(row_idx)] : nullptr;
             // A championship's points pages (result.strb from frame 31; docs/formats/strobe.md): Drivers Point, each row's
