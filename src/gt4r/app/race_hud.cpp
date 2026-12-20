@@ -536,7 +536,8 @@ bool RaceHud::event_line_at(const HudState& s, float& x, float& y) const {
 }
 
 void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals,
-                         const std::function<void(std::span<const MovieExternal>)>& on_externals, int pos_offset) {
+                         const std::function<void(std::span<const MovieExternal>)>& on_externals, int pos_offset,
+                         int player_vis_slot, float slot6_slide) {
     Impl& m = *impl_;
     // A colour of the movie (0xAABBGGRR) through a draw's colour change. A shape without a picture is drawn in its
     // colour as the GS takes a vertex colour (RGB 0xFF full, alpha 0x80 opaque: the Race Monitor's lit row
@@ -617,9 +618,26 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
     };
     const std::vector<race::StrobePlayer::Draw> draws = player.draw_list();
     size_t last_external = draws.size();
-    if (on_externals)
-        for (size_t i = 0; i < draws.size(); ++i)
-            if (!draws[i].external.empty()) last_external = i;
+    bool has_row_icon[6]{};
+    float row_icon_x[6]{}, row_icon_y[6]{}, row_icon_a[6]{};
+    for (size_t i = 0; i < draws.size(); ++i) {
+        if (!draws[i].external.empty()) {
+            if (on_externals) last_external = i;
+            if (draws[i].external.rfind("_EXT_CARICON", 0) == 0) {
+                const int k = std::atoi(draws[i].external.c_str() + 12) - 1;
+                if (k >= 0 && k < 6) {
+                    has_row_icon[k] = true;
+                    row_icon_x[k] = draws[i].m[4];
+                    row_icon_y[k] = draws[i].m[5];
+                    row_icon_a[k] = std::clamp(draws[i].mul[3], 0.0f, 1.0f);
+                }
+            }
+        }
+    }
+    const float s6_t = std::clamp(slot6_slide, 0.0f, 1.0f);
+    const float s6_inv = 1.0f - s6_t;
+    const float s6_ease = 1.0f - s6_inv * s6_inv * s6_inv;
+    const float s6_dx = (1.0f - s6_ease) * 72.0f;
     std::vector<MovieExternal> collected;
     for (size_t i = 0; i < draws.size(); ++i) {
         const race::StrobePlayer::Draw& d = draws[i];
@@ -669,6 +687,23 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             // (On a picture narrower than 4:3 a shape down the whole 480 covers it from its top to its bottom.)
             const float top = game_area::top();
             const bool down = top > 0 && y0 <= 0.5f && y1 >= 479.5f;
+            // When paging/scrolling results (pos_offset > 0), skip the baked 1..6 digit shapes in the left column
+            // so we can draw the real 2..32 native numbers cleanly over the track with zero opaque box.
+            if (pos_offset > 0) {
+                bool is_baked_digit = false;
+                for (int k = 0; k < 6; ++k) {
+                    if (!has_row_icon[k]) continue;
+                    const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+                    const float dw = x1 - x0, dh = y1 - y0;
+                    if (dw > 2.0f && dw <= 36.0f && dh > 4.0f && dh <= 32.0f &&
+                        cx >= row_icon_x[k] - 68.0f && cx <= row_icon_x[k] - 18.0f &&
+                        std::fabs(cy - row_icon_y[k]) <= 18.0f) {
+                        is_baked_digit = true;
+                        break;
+                    }
+                }
+                if (is_baked_digit) continue;
+            }
             // (A shape over the whole 640 x 480 covers the whole picture: the results page's fade to black, the Race Monitor's background.)
             const bool whole = x0 <= 0.5f && x1 >= 639.5f && y0 <= 0.5f && y1 >= 479.5f;
             for (const race::StrobeMovie::Point& p : d.group->triangles) {
@@ -721,7 +756,15 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             if (const auto g = m.font_by_name.find("Gaiji"); g != m.font_by_name.end()) st.gaiji = g->second;
             st.button_colors = m.button_colors;
             st.kanji = m.kanji_face(f.font);
-            const auto [bx, by, bw, bh] = race::text_field_box(d);
+            auto [bx, by, bw, bh] = race::text_field_box(d);
+            float row6_alpha = 1.0f;
+            if (has_row_icon[5] && s6_t < 1.0f) {
+                const float tcy = by + bh * 0.5f;
+                if (std::fabs(tcy - row_icon_y[5]) <= 18.0f) {
+                    bx += s6_dx;
+                    row6_alpha = s6_ease;
+                }
+            }
             const int align = t.align == 2 ? 1 : t.align == 1 ? 2 : 0;
             std::string words = word(d.words);
             if (pos_offset > 0 && words.size() == 1 && words[0] >= '1' && words[0] <= '6')
@@ -751,7 +794,7 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             float* rgb[3] = {&c.r, &c.g, &c.b};
             for (int j = 0; j < 3; ++j) *rgb[j] = std::clamp(float((t.color >> (8 * j)) & 0xFF) / 255.0f * d.mul[j] + d.add[j], 0.0f, 1.0f);
             SDL_SetTextureColorMod(atlas, u8(c.r * 255), u8(c.g * 255), u8(c.b * 255));
-            SDL_SetTextureAlphaMod(atlas, u8(std::clamp(c.a, 0.0f, 1.0f) * 255));
+            SDL_SetTextureAlphaMod(atlas, u8(std::clamp(c.a * row6_alpha, 0.0f, 1.0f) * 255));
             const shape::Anchor anchor(to_ui(bx + (align == 1 ? bw * 0.5f : align == 2 ? bw : 0.0f), 0).x); // (picture_shape.h)
             for (const menu::PlacedGlyph& g : lay.glyphs) {
                 if (!g.sw || !g.sh) continue;
@@ -784,7 +827,40 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
 
 bool RaceHud::ready() const { return impl_->layout.valid() && impl_->pack && !impl_->font_by_name.empty(); }
 bool RaceHud::split_ready() const { return ready() && impl_->split[0].valid() && impl_->split[1].valid(); }
-bool RaceHud::mph() const { return impl_->mph; }
+bool RaceHud::mph() const { return impl_->mph;     if (pos_offset > 0) {
+        const auto f = m.font("hb_24", 100, 0);
+        if (f.font) {
+            SDL_Texture*& atlas = m.atlases[{f.font, f.variant}];
+            if (!atlas) atlas = m.make_texture(menu::shown_atlas(*f.font, f.variant));
+            if (atlas) {
+                menu::TextStyle st;
+                st.font = f.font;
+                if (const auto it = m.spacing.find(f.font->name); it != m.spacing.end()) st.spacing = it->second;
+                st.scale_x = 0.88f;
+                st.scale_y = 0.92f;
+                for (int k = 0; k < 6; ++k) {
+                    if (!has_row_icon[k] || row_icon_a[k] <= 0.01f) continue;
+                    const float a = row_icon_a[k] * (k == 5 ? s6_ease : 1.0f);
+                    const float dx = (k == 5) ? s6_dx : 0.0f;
+                    const std::string num = std::to_string(pos_offset + k + 1);
+                    const float box_w = 42.0f, box_h = 26.0f;
+                    const float box_x = row_icon_x[k] - 60.0f + dx;
+                    const float box_y = row_icon_y[k] - 13.0f;
+                    const menu::TextLayout lay = menu::layout_menu_text_in(num, st, box_x, box_y, box_w, box_h, 1);
+                    const bool is_player = (k == player_vis_slot);
+                    SDL_SetTextureColorMod(atlas, is_player ? 255 : 235, is_player ? 196 : 235, is_player ? 54 : 235);
+                    SDL_SetTextureAlphaMod(atlas, u8(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+                    for (const menu::PlacedGlyph& g : lay.glyphs) {
+                        if (!g.sw || !g.sh || !g.font) continue;
+                        SDL_FRect src{float(g.sx), float(g.sy), float(g.sw), float(g.sh)};
+                        const SDL_FRect dst = to_ui({g.x, g.y, g.w, g.h});
+                        shape::render_texture(m.r, atlas, &src, &dst);
+                    }
+                }
+            }
+        }
+    }
+}
 void RaceHud::set_mph(bool on) {
     if (impl_->mph == on) return;
     impl_->mph = on;

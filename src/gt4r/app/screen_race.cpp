@@ -5026,19 +5026,21 @@ public:
                 board.follow(race_->flow());
                 const bool paged_results = !is_license(sequence_) && points_phase_ == 0 && board.rows().size() > 6;
                 const int max_offset = paged_results ? int(board.rows().size()) - 6 : 0;
-                auto goto_result_offset = [&](int next_off) {
+                auto goto_result_offset = [&](int next_off, bool animate_slot6) {
                     result_page_ = std::clamp(next_off, 0, max_offset);
                     result_page_timer_ = 0.0f;
+                    result_slot6_anim_ = animate_slot6 ? 0.0f : 1.0f;
                     result_exit_ = false;
                     board.touch();
                 };
                 if (paged_results) {
                     result_page_timer_ += float(dt);
-                    if (m.vertical() < 0 && result_page_ > 0) goto_result_offset(result_page_ - 1);
-                    else if (m.vertical() > 0 && result_page_ < max_offset) goto_result_offset(result_page_ + 1);
+                    result_slot6_anim_ = std::min(1.0f, result_slot6_anim_ + float(dt) / 0.35f);
+                    if (m.vertical() < 0 && result_page_ > 0) goto_result_offset(result_page_ - 1, false);
+                    else if (m.vertical() > 0 && result_page_ < max_offset) goto_result_offset(result_page_ + 1, true);
                     else if (m.pressed(PadButton::Cross) && !online_) {
-                        if (result_page_ < max_offset) goto_result_offset(result_page_ + 1);
-                        else result_->key(0x20);
+                        if (result_page_ < max_offset) goto_result_offset(result_page_ + 1, true);
+                        else result_exit_ = true;
                     }
                 } else {
                     if (m.vertical()) result_->key(m.vertical() < 0 ? 0x26 : 0x28);
@@ -5048,13 +5050,23 @@ public:
                     }
                     if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
                 }
-                result_->advance(float(dt));
-                // Smooth 1-row sliding window: hold top row 1..6 briefly (~2.4s), then advance 1 row every ~1.1s.
-                if (paged_results && result_page_ < max_offset) {
-                    const float step_hold = (result_page_ == 0) ? 2.4f : 1.1f;
-                    if (result_exit_ || result_page_timer_ >= step_hold) {
-                        goto_result_offset(result_page_ + 1);
+                // Prevent result.strb fade-to-black while scrolling through large grids (e.g. 32 cars):
+                // only advance the initial entrance (~2.0 s), then hold the movie frame until the last row finishes.
+                if (paged_results) {
+                    result_movie_age_ += float(dt);
+                    if (result_movie_age_ < 2.0f) {
+                        result_->advance(float(dt));
+                    } else if (result_page_ >= max_offset && result_page_timer_ >= 3.0f) {
+                        result_->advance(float(dt));
+                        if (!online_) result_exit_ = true;
                     }
+                    if (result_page_ < max_offset) {
+                        result_exit_ = false;
+                        const float step_hold = (result_page_ == 0) ? 2.6f : 1.05f;
+                        if (result_page_timer_ >= step_hold) goto_result_offset(result_page_ + 1, true);
+                    }
+                } else {
+                    result_->advance(float(dt));
                 }
                 // (an online race's page stays until the players leave it: the movie's own end starts it again)
                 if (online_ && result_exit_) result_exit_ = false, result_->restart(), board.touch();
@@ -5454,12 +5466,20 @@ public:
                                              // (a points page's row: the car whose name it shows)
                                              if (points_phase_ >= 2 && row >= 0 && size_t(row) < ranking_shown_.size()) row = int(ranking_shown_[size_t(row)]);
                                              else if (points_phase_ == 0 && rows.size() > 6 && row >= 0 && row < 6) row += result_page_;
-                                             if (row >= 0 && size_t(row) < rows.size() && rows[size_t(row)].car >= 0) icons.push_back({size_t(rows[size_t(row)].car), e.x, e.y, e.opacity});
+                                             const int vis_slot = std::atoi(e.name.c_str() + 12) - 1;
+                                             const float s6_t = (vis_slot == 5 && !license_page() && points_phase_ == 0 && rows.size() > 6) ? std::clamp(result_slot6_anim_, 0.0f, 1.0f) : 1.0f;
+                                             const float s6_inv = 1.0f - s6_t;
+                                             const float s6_ease = 1.0f - s6_inv * s6_inv * s6_inv;
+                                             const float s6_dx = (1.0f - s6_ease) * 72.0f;
+                                             if (row >= 0 && size_t(row) < rows.size() && rows[size_t(row)].car >= 0) icons.push_back({size_t(rows[size_t(row)].car), e.x + s6_dx, e.y, e.opacity * s6_ease});
                                          }
                                      }
                                      race_->draw_icons(ui, RaceHud::canvas(), icons);
                                  },
-                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ : 0);
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ : 0,
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ?
+                                     ((race_->board().player_row() >= result_page_ && race_->board().player_row() < result_page_ + 6) ? (race_->board().player_row() - result_page_) : -1) : -1,
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_slot6_anim_ : 1.0f);
             }
             // The plain page only where the disc has no results movie: the frame the car finishes in, its movie is not open
             // yet (the next update opens it), and nothing is drawn in its place.
@@ -7915,7 +7935,7 @@ private:
 
     void open_results(App& app) {
         result_tried_ = true, result_exit_ = false, points_phase_ = 0, ranking_shown_.clear();
-        result_page_ = 0, result_page_timer_ = 0.0f;
+        result_page_ = 0, result_page_timer_ = 0.0f, result_slot6_anim_ = 1.0f, result_movie_age_ = 0.0f;
         trophy_kind_ = -1, inset_shown_ = true;
         entered_name_.clear();
         const bool ahead = results_read_.valid();
@@ -8688,7 +8708,9 @@ private:
     bool inset_shown_ = true;
     bool result_rows_up_ = false;
     int result_page_ = 0;
-    float result_page_timer_ = 0.0f; // the results page's rows were on the picture last frame (its car icons shown)
+    float result_page_timer_ = 0.0f;
+    float result_slot6_anim_ = 1.0f;
+    float result_movie_age_ = 0.0f; // the results page's rows were on the picture last frame (its car icons shown)
     // A passed license test's trophy (race/trophy.mdl in the movie's TropyPanel, 0x3E0FF8).
     std::unique_ptr<render::GpuModel> trophy_;
     int trophy_kind_ = -1;
