@@ -6773,7 +6773,6 @@ private:
         guide_page_ = guide, guide_told_ = false;
         quick_ = true, option_ = false, spectator_ = false, paused_ = false;
         grid_scroll_ready_ = false;
-        grid_pos_patched_ = false;
         if (refill) fill_quick_work(can_replay);
         else menu::quick_work(menus_->game()).set("canReplay", can_replay);
         menu::quick_work(menus_->game()).set("dispGuidePage", guide ? 1 : 0); // (Prologue's lesson: its guide film's page)
@@ -8331,7 +8330,6 @@ private:
         if (restart_page) {
             try {
                 menus_->start_project(menu::quick_project(sequence_));
-                grid_pos_patched_ = false;
             } catch (const std::exception& e) {
                 menus_->note(std::string("grid scroll stopped: ") + e.what());
             }
@@ -8413,53 +8411,34 @@ private:
         }
     }
 
-    // Mutates GT4's OWN native italic Pos. TextFace widgets (1..6 -> actual grid numbers 1..32).
-    // Draws ZERO overlay boxes or badges — 100% native font, color, italic style, and centering!
-    void patch_native_grid_pos_digits() {
-        if (!menus_ || grid_pos_patched_) return;
-        struct Found {
-            std::shared_ptr<menu::LiveWidget> w;
-            int digit = 0;
-        };
-        std::vector<Found> candidates;
-        const std::function<void(const std::shared_ptr<menu::LiveWidget>&)> scan = [&](const std::shared_ptr<menu::LiveWidget>& w) {
-            if (!w) return;
-            if (w->is("TextFace")) {
-                const std::string t = w->get("text").to_string();
-                if (t.size() == 1 && t[0] >= '1' && t[0] <= '6') {
-                    // Only consider widgets whose name/ancestor matches the grid's position column,
-                    // avoiding unrelated "1".."6" labels (e.g. laps or page numbers).
-                    const std::string& nm = w->name;
-                    const bool pos_named = (nm.find("Pos") != std::string::npos || nm.find("pos") != std::string::npos ||
-                                            nm.find("Num") != std::string::npos || nm.find("num") != std::string::npos ||
-                                            nm.find("Rank") != std::string::npos || nm.find("Order") != std::string::npos ||
-                                            nm.find("No") != std::string::npos || nm.find("no") != std::string::npos ||
-                                            nm.find("Grid") != std::string::npos || nm.find("grid") != std::string::npos);
-                    if (pos_named) candidates.push_back({w, int(t[0] - '1')});
-                }
-            }
-            for (const std::shared_ptr<menu::LiveWidget>& c : w->children) scan(c);
-        };
-        for (const std::shared_ptr<menu::LiveWidget>& page : menus_->open_pages()) scan(page);
-        if (candidates.empty()) return;
-        for (const Found& f : candidates) {
-            if (f.digit < 0 || f.digit >= kGridVisibleRows) continue;
-            const int actual = grid_visible_pos_[size_t(f.digit)] + 1;
-            f.w->set_property("text", script::Value::string(std::to_string(actual)));
-            // Keep 2-digit numbers (10..32) crisp and centered inside the native italic Pos. cell.
-            f.w->set_property("scale_x", script::Value::number(actual >= 10 ? 0.78f : 1.0f));
-        }
-        grid_pos_patched_ = true;
-    }
-
+    // Minimal overlay ONLY: keeps GT4's native center table completely uncovered, showing:
+    //  1) a compact range badge above the table (e.g. "1-6 / 12"), and
+    //  2) updated position numbers over the left Pos. digits whenever scrolled past 1..6 (or sticky row).
     void render_quick_grid(Ui& ui) {
         sync_quick_grid();
         const int n = int(grid_order_.size());
         if (n <= kGridVisibleRows) return;
+
+        const float scale = float(Ui::kHeight) / 480.0f;
+        const float ox = (ui.width() - 640.0f * scale) * 0.5f;
         grid_panel_rect_ = native_grid_rect(ui.width());
         grid_sticky_active_ = false;
         grid_sticky_rect_ = {};
-        patch_native_grid_pos_digits();
+
+        // Replace ONLY the native leftmost italic Pos. digit (no extra badge, no box covering the color strip).
+        const float row_y0 = 148.0f * scale;
+        const float row_step = 32.0f * scale;
+        const float pos_x = ox + 46.0f * scale;
+        const float pos_w = 24.0f * scale;
+        for (int r = 0; r < kGridVisibleRows; ++r) {
+            const int actual = grid_visible_pos_[size_t(r)];
+            if (actual == r) continue;
+            const float ry = row_y0 + float(r) * row_step;
+            ui.fill(pos_x, ry + 2.0f, pos_w, row_step - 4.0f, Color{14, 16, 20, 250});
+            const Color col = (actual == grid_player_slot_) ? Color{255, 200, 70, 255} : Color{235, 238, 244, 255};
+            const std::string num = std::to_string(actual + 1);
+            ui.text(pos_x + (pos_w - Ui::text_width(num)) * 0.5f, ry + row_step * 0.5f - 4.0f, num, col);
+        }
     }
 
     std::vector<int> grid_order_;
@@ -8468,7 +8447,6 @@ private:
     int grid_scroll_ = 0;
     int grid_sticky_slot_ = -1;
     bool grid_scroll_ready_ = false;
-    bool grid_pos_patched_ = false;
     float grid_tap_timer_ = 0.0f;
     bool grid_dragging_ = false;
     float grid_drag_last_y_ = 0.0f;

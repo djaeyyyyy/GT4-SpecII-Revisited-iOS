@@ -702,6 +702,65 @@ private:
                 }
             };
 
+            // Load optional external car_grid_db.ini (allows flexible mod overrides without rebuilding).
+            struct ExtCarInfo { std::string maker, cls, era, hp_tier, pair_group; };
+            std::map<std::string, ExtCarInfo> ext_db;
+            int ext_max_per_maker = 2;
+            float ext_split = 0.50f;
+            {
+                auto trim = [](std::string_view sv) {
+                    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+                    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+                    return std::string(sv);
+                };
+                const char* paths[] = {"config/car_grid_db.ini", "car_grid_db.ini"};
+                for (const char* cp : paths) {
+                    const std::optional<Bytes> raw = host::read(cp);
+                    if (!raw || raw->empty()) continue;
+                    const std::string text(reinterpret_cast<const char*>(raw->data()), raw->size());
+                    std::string section;
+                    size_t pos = 0;
+                    while (pos < text.size()) {
+                        size_t nl = text.find('
+', pos);
+                        if (nl == std::string::npos) nl = text.size();
+                        std::string line = trim(std::string_view(text).substr(pos, nl - pos));
+                        pos = nl + 1;
+                        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+                        if (line.front() == '[' && line.back() == ']') {
+                            section = trim(std::string_view(line).substr(1, line.size() - 2));
+                            continue;
+                        }
+                        const size_t eq = line.find('=');
+                        if (eq == std::string::npos) continue;
+                        const std::string key = trim(std::string_view(line).substr(0, eq));
+                        const std::string val = trim(std::string_view(line).substr(eq + 1));
+                        if (section == "settings") {
+                            if (key == "max_per_maker") ext_max_per_maker = std::clamp(std::atoi(val.c_str()), 1, 6);
+                            else if (key == "multiclass_split") ext_split = std::clamp(float(std::atof(val.c_str())), 0.1f, 0.9f);
+                        } else if (section == "cars") {
+                            ExtCarInfo info;
+                            size_t c0 = 0, part = 0;
+                            while (c0 <= val.size() && part < 5) {
+                                const size_t bar = val.find('|', c0);
+                                const std::string tok = trim(std::string_view(val).substr(c0, bar == std::string::npos ? std::string::npos : bar - c0));
+                                if (part == 0) info.maker = tok;
+                                else if (part == 1) info.cls = tok;
+                                else if (part == 2) info.era = tok;
+                                else if (part == 3) info.hp_tier = tok;
+                                else if (part == 4) info.pair_group = tok;
+                                if (bar == std::string::npos) break;
+                                c0 = bar + 1;
+                                ++part;
+                            }
+                            if (!key.empty()) ext_db[key] = std::move(info);
+                        }
+                    }
+                    break;
+                }
+            }
+            (void)ext_max_per_maker;
+
             std::vector<PickedCar> out;
             out.reserve(size_t(count));
             const int gcls = std::clamp(custom_.grid_class, 0, 4);
@@ -712,6 +771,21 @@ private:
                 // - JGTC      (2): ~50% GT500     (front) + ~50% GT300      (back)
                 std::vector<const CarCatalog::Car*> group_a, group_b, other_race;
                 for (const CarCatalog::Car& car : cars_->cars()) {
+                    const auto eit = ext_db.find(car.label);
+                    if (eit != ext_db.end() && !eit->second.cls.empty()) {
+                        const std::string& cl = eit->second.cls;
+                        if (gcls == 1) {
+                            if (cl == "LMP" || cl == "GT1") group_a.push_back(&car);
+                            else if (cl == "GT2" || cl == "TUNED") group_b.push_back(&car);
+                            else if (cl == "GT500" || cl == "GT300" || cl == "RALLY") other_race.push_back(&car);
+                            continue;
+                        } else {
+                            if (cl == "GT500") group_a.push_back(&car);
+                            else if (cl == "GT300") group_b.push_back(&car);
+                            else if (cl == "GT2" || cl == "TUNED") other_race.push_back(&car);
+                            continue;
+                        }
+                    }
                     if (gcls == 1) {
                         if (is_prototype(car)) group_a.push_back(&car);
                         else if (is_tuner_or_gt(car)) group_b.push_back(&car);
@@ -726,7 +800,7 @@ private:
                 std::shuffle(group_b.begin(), group_b.end(), rng);
                 std::shuffle(other_race.begin(), other_race.end(), rng);
 
-                const int want_a = (count + 1) / 2;
+                const int want_a = std::clamp(int(std::lround(float(count) * ext_split)), 1, std::max(1, count - 1));
                 std::vector<PickedCar> grid_a, grid_b;
                 grid_a.reserve(size_t(want_a));
                 grid_b.reserve(size_t(count - want_a));
