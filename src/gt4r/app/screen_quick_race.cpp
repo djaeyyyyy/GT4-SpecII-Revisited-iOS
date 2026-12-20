@@ -174,7 +174,7 @@ struct CustomRace {
 
 class QuickRaceScreen : public Screen {
 public:
-    explicit QuickRaceScreen(App& app) : app_(app) {
+    explicit QuickRaceScreen(App& app, QuickRaceStart start = QuickRaceStart::All) : app_(app), start_(start) {
         db::SpecDb* sdb = app.db();
         if (!sdb || !app.vfs()) throw FormatError("This disc's events are not read yet.");
         prologue_ = sdb->prologue();
@@ -196,7 +196,21 @@ public:
         custom_.read(app.config(), kCustomSection);
         if (!cars_->find(custom_.car.label)) custom_.car = car_;
         read_saved();
-        pages_.push_back({Page::Top});
+        if (start_ == QuickRaceStart::Custom && !prologue_) {
+            pages_.push_back({Page::Custom});
+        } else if (start_ == QuickRaceStart::Missions && !prologue_) {
+            bool found_mission = false;
+            for (size_t i = 0; i < categories_.size(); ++i) {
+                if (categories_[i].group == "Missions") {
+                    pages_.push_back({Page::List, i, {}});
+                    found_mission = true;
+                    break;
+                }
+            }
+            if (!found_mission) pages_.push_back({Page::Top});
+        } else {
+            pages_.push_back({Page::Top});
+        }
         script_from_env();
     }
 
@@ -415,6 +429,8 @@ private:
         if (p.kind == Page::Setup && event_ >= 0) return events_[size_t(event_)].name;
         if (p.kind == Page::Custom) return custom_.name.empty() ? std::string("Custom race") : "Custom race: " + custom_.name;
         if (p.kind == Page::Courses) return "Custom race: the course";
+        if (start_ == QuickRaceStart::GtMode) return "Gran Turismo Mode";
+        if (start_ == QuickRaceStart::Missions) return "Mission Mode";
         return "Choose an event";
     }
     const QuickEvent* shown_event(const Page& p) const {
@@ -430,19 +446,23 @@ private:
         PageRows& r = p.rows;
         r.rows.clear();
         if (p.kind == Page::Top) {
-            if (!prologue_) r.heading("Custom race");
-            if (!prologue_) r.action("Custom race", custom_.name.empty() ? course_name(custom_.course) : custom_.name, "set it up", [this] {
+            const bool only_gt = (start_ == QuickRaceStart::GtMode);
+            const bool only_missions = (start_ == QuickRaceStart::Missions);
+            if (!prologue_ && !only_gt && !only_missions) r.heading("Custom race");
+            if (!prologue_ && !only_gt && !only_missions) r.action("Custom race", custom_.name.empty() ? course_name(custom_.course) : custom_.name, "set it up", [this] {
                 go_ = [this] { open_custom(); };
             });
-            for (size_t i = 0; i < saved_.size() && !prologue_; ++i) {
+            for (size_t i = 0; i < saved_.size() && !prologue_ && !only_gt && !only_missions; ++i) {
                 PageRow& row = r.action(saved_[i].name, course_name(saved_[i].course), "set it up", [this, i] {
                     go_ = [this, i] { custom_ = saved_[i], open_custom(); };
                 });
                 row.other = [this, i] { go_ = [this, i] { remove_saved(i); }; }, row.other_hint = "delete it";
             }
-            if (event_ >= 0) r.action("Last event", events_[size_t(event_)].name, "set it up", [this] { go_ = [this] { open_setup(); }; });
-            std::string group = prologue_ ? std::string() : std::string("Custom race");
+            if (event_ >= 0 && !only_gt && !only_missions) r.action("Last event", events_[size_t(event_)].name, "set it up", [this] { go_ = [this] { open_setup(); }; });
+            std::string group = (prologue_ || only_gt || only_missions) ? std::string() : std::string("Custom race");
             for (size_t i = 0; i < categories_.size(); ++i) {
+                if (only_gt && categories_[i].group != "Gran Turismo mode") continue;
+                if (only_missions && categories_[i].group != "Missions") continue;
                 if (categories_[i].group != group) r.heading(group = categories_[i].group);
                 r.action(categories_[i].title, std::to_string(categories_[i].events.size()), "list its events", [this, i] {
                     go_ = [this, i] {
@@ -1410,6 +1430,7 @@ private:
     }
 
     App& app_;
+    QuickRaceStart start_ = QuickRaceStart::All;
     std::shared_ptr<CarCatalog> cars_;
     std::vector<QuickEvent> events_;
     std::vector<Category> categories_;
@@ -1444,6 +1465,6 @@ private:
 
 } // namespace
 
-std::unique_ptr<Screen> make_quick_race_screen(App& app) { return std::make_unique<QuickRaceScreen>(app); }
+std::unique_ptr<Screen> make_quick_race_screen(App& app, QuickRaceStart start) { return std::make_unique<QuickRaceScreen>(app, start); }
 
 } // namespace gt4r

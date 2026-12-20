@@ -469,7 +469,8 @@ std::unique_ptr<Screen> make_setup_screen();
 std::unique_ptr<Screen> make_file_browser_screen(gt3r::platform::FileWindowRequest request, gt3r::platform::FileWindowAnswer answer);
 std::unique_ptr<Screen> make_hub_screen(bool developer = false); // developer: its Developer tools
 // Quick race (screen_quick_race.cpp): any event of the game with any car, nothing saved. Throws FormatError without the disc's lists.
-std::unique_ptr<Screen> make_quick_race_screen(App& app);
+enum class QuickRaceStart { All, Custom, GtMode, Missions };
+std::unique_ptr<Screen> make_quick_race_screen(App& app, QuickRaceStart start = QuickRaceStart::All);
 // The Event creator (screen_event_creator.cpp): the player's own Gran Turismo mode events. Throws FormatError without the
 // disc's database, and on Prologue.
 std::unique_ptr<Screen> make_event_creator_screen(App& app);
@@ -545,6 +546,8 @@ struct RaceStart {
     int ai_tier = -1;          // -1 default (Exact), 0 Exact, 1 Normal, 2 Hard, 3 Aggressive, 4 Pro
     float ai_rubberband = -1.0f; // -1 default, 0.0 Off, 0.5 Half, 1.0 Full (Enhanced mode)
     int ai_dnf = -1;           // -1 default (Off), 0 Off, 1 On (Enhanced mode)
+    int weather = 0;           // 0 Original, 1 Clear, 2 Overcast, 3 Fog, 4 Light Rain, 5 Heavy Rain
+    int time_of_day = 0;       // 0 Original, 1 Morning, 2 Midday, 3 Sunset, 4 Night
 };
 std::unique_ptr<Screen> make_race_screen(App& app, const RaceStart& start);
 // Settings -> Cameras: the camera editor (engine app/camera_editor.h) over a moment of a race on the course and with the car of
