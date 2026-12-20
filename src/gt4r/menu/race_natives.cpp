@@ -200,7 +200,7 @@ void install_race_natives(Runtime& rt, script::Module& menu) {
                 if (n == "numberOfEntries") return number(std::min<s32>(value, 6));
                 if (n == "playerGridNumber") {
                     const s32 vis = work().visible_player_slot;
-                    if (vis >= 0) return number(std::clamp<s32>(vis, 0, 5));
+                    if (work().visible_slots.size() == 6) return number(vis >= 0 && vis < 6 ? vis : -1);
                     return number(std::min<s32>(value, 5));
                 }
                 return number(value);
