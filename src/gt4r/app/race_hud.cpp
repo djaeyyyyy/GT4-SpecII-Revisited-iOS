@@ -536,7 +536,7 @@ bool RaceHud::event_line_at(const HudState& s, float& x, float& y) const {
 }
 
 void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals,
-                         const std::function<void(std::span<const MovieExternal>)>& on_externals) {
+                         const std::function<void(std::span<const MovieExternal>)>& on_externals, int pos_offset) {
     Impl& m = *impl_;
     // A colour of the movie (0xAABBGGRR) through a draw's colour change. A shape without a picture is drawn in its
     // colour as the GS takes a vertex colour (RGB 0xFF full, alpha 0x80 opaque: the Race Monitor's lit row
@@ -724,6 +724,8 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             const auto [bx, by, bw, bh] = race::text_field_box(d);
             const int align = t.align == 2 ? 1 : t.align == 1 ? 2 : 0;
             std::string words = word(d.words);
+            if (pos_offset > 0 && words.size() == 1 && words[0] >= '1' && words[0] <= '6')
+                words = std::to_string(int(words[0] - '0') + pos_offset);
             menu::TextLayout lay = menu::layout_menu_text_in(words, st, bx, by, bw, bh, align);
             if (fitted_fields_.count(&t) && lay.width > bw && !words.empty()) {
                 // Cut to the box's width, "..." after the longest start that fits with it.

@@ -4828,7 +4828,7 @@ public:
         return {.ghost = race_->ghost_to_switch(), .line = race_->line_to_switch(), .ghost_off = race_->ghost_off(), .line_off = race_->line_off()};
     }
     // The pit stop menu's items, tapped over the driving controls (its look-round's open screen, the steering zone).
-    bool takes_touch(float x, float y) const override { return pit_open_ && pit_ && !race_->replaying() && RaceHud::movie_button_at(*pit_, x, y); }
+    bool takes_touch(float x, float y) const override { return pit_open_ && pit_ && !race_->replaying(); }
     bool touch_top_row() const override { return race_ != nullptr; } // (its display's top corners under the menu layout's buttons)
     // A replay, a demonstration or a Prologue lesson's guide film watched: not a pause, a quick menu, the results or a replay
     // held still, which are used.
@@ -5021,16 +5021,42 @@ public:
             if (!result_ && !result_tried_) open_results(app);
             bool leave = false;
             if (result_) {
-                race_->board().follow(race_->flow());
-                if (m.vertical()) result_->key(m.vertical() < 0 ? 0x26 : 0x28);
-                if (prologue_license_ && license_page()) { // (its RETRY and EXIT side by side; a letter of the name taken back)
-                    if (m.horizontal()) result_->key(m.horizontal() < 0 ? 0x25 : 0x27);
-                    if (m.pressed(PadButton::Triangle)) result_->key(0x1B);
+                race::ResultBoard& board = race_->board();
+                board.follow(race_->flow());
+                const bool paged_results = !is_license(sequence_) && points_phase_ == 0 && board.rows().size() > 6;
+                const int page_count = paged_results ? int((board.rows().size() + 5) / 6) : 1;
+                auto goto_result_page = [&](int next_page) {
+                    result_page_ = std::clamp(next_page, 0, page_count - 1);
+                    result_page_timer_ = 0.0f;
+                    result_exit_ = false;
+                    result_->restart();
+                    board.touch();
+                };
+                if (paged_results) {
+                    result_page_timer_ += float(dt);
+                    if (m.vertical() < 0 && result_page_ > 0) goto_result_page(result_page_ - 1);
+                    else if (m.vertical() > 0 && result_page_ + 1 < page_count) goto_result_page(result_page_ + 1);
+                    else if (m.pressed(PadButton::Cross) && !online_) {
+                        if (result_page_ + 1 < page_count) goto_result_page(result_page_ + 1);
+                        else result_->key(0x20);
+                    }
+                } else {
+                    if (m.vertical()) result_->key(m.vertical() < 0 ? 0x26 : 0x28);
+                    if (prologue_license_ && license_page()) { // (its RETRY and EXIT side by side; a letter of the name taken back)
+                        if (m.horizontal()) result_->key(m.horizontal() < 0 ? 0x25 : 0x27);
+                        if (m.pressed(PadButton::Triangle)) result_->key(0x1B);
+                    }
+                    if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
                 }
-                if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
                 result_->advance(float(dt));
+                // Hold transition to replay until ALL result pages have animated in (~5.5 s each).
+                if (paged_results && result_page_ + 1 < page_count) {
+                    if (result_exit_ || result_page_timer_ >= 5.5f) {
+                        goto_result_page(result_page_ + 1);
+                    }
+                }
                 // (an online race's page stays until the players leave it: the movie's own end starts it again)
-                if (online_ && result_exit_) result_exit_ = false, result_->restart(), race_->board().touch();
+                if (online_ && result_exit_) result_exit_ = false, result_->restart(), board.touch();
                 leave = result_exit_;
             } else {
                 leave = m.pressed(PadButton::Cross) && !online_;
@@ -5426,11 +5452,13 @@ public:
                                              int row = std::atoi(e.name.c_str() + 12) - 1;
                                              // (a points page's row: the car whose name it shows)
                                              if (points_phase_ >= 2 && row >= 0 && size_t(row) < ranking_shown_.size()) row = int(ranking_shown_[size_t(row)]);
+                                             else if (points_phase_ == 0 && rows.size() > 6 && row >= 0 && row < 6) row += result_page_ * 6;
                                              if (row >= 0 && size_t(row) < rows.size() && rows[size_t(row)].car >= 0) icons.push_back({size_t(rows[size_t(row)].car), e.x, e.y, e.opacity});
                                          }
                                      }
                                      race_->draw_icons(ui, RaceHud::canvas(), icons);
-                                 });
+                                 },
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ * 6 : 0);
             }
             // The plain page only where the disc has no results movie: the frame the car finishes in, its movie is not open
             // yet (the next update opens it), and nothing is drawn in its place.
@@ -5500,7 +5528,10 @@ public:
             if (!icons.empty()) race_->draw_icons(ui, RaceHud::canvas(), icons);
             hud_->draw_strip(hud_->word("RaceMonitorToolTip1"));
         }
-        if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) hud_->draw_movie(*pit_movie_, *pit_);
+        if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) {
+            hud_->draw_movie(*pit_movie_, *pit_);
+            render_pit_touch_bar(ui);
+        }
         if (online_) {
             const bool host = gt3r::net::online().is_host();
             if (online_left_) online_ui_.draw_left(ui, *online_, host);
@@ -5894,9 +5925,42 @@ private:
         if (m.vertical()) key(m.vertical() < 0 ? 0x26 : 0x28);
         if (m.horizontal()) key(m.horizontal() < 0 ? 0x25 : 0x27);
         if (m.pressed(PadButton::Cross)) key(0x20);
-        if (RaceHud::point_movie(app, *pit_)) touched = true;
+        bool bar_hit = false;
+        for (const gt3r::PointerInput::Action& a : app.pointer()) {
+            if (a.kind != gt3r::PointerInput::Action::Kind::Click) continue;
+            for (size_t i = 0; i < 5; ++i) {
+                if (pit_btn_rects_[i].contains(a.x, a.y)) {
+                    static constexpr int kCodes[5] = {0x26, 0x28, 0x25, 0x27, 0x20}; // Up, Down, Left, Right, OK
+                    key(kCodes[i]);
+                    bar_hit = true;
+                    break;
+                }
+            }
+        }
+        if (!bar_hit && RaceHud::point_movie(app, *pit_)) touched = true;
         if (touched && !pit_touched_) world.pit_wait(0), pit_touched_ = true;
         return pit_open_;
+    }
+
+    void render_pit_touch_bar(Ui& ui) {
+        static constexpr const char* kLabels[5] = {"UP", "DOWN", "<", ">", "OK"};
+        static constexpr float kWidths[5] = {44.0f, 54.0f, 42.0f, 42.0f, 56.0f};
+        const float gap = 6.0f;
+        const float h = 28.0f;
+        float total_w = gap * 4.0f;
+        for (float w : kWidths) total_w += w;
+        float x = (ui.width() - total_w) * 0.5f;
+        const float y = Ui::kHeight - 46.0f;
+        ui.fill_round(x - 6.0f, y - 4.0f, total_w + 12.0f, h + 8.0f, 7.0f, Color{16, 20, 28, 215});
+        for (size_t i = 0; i < 5; ++i) {
+            const float w = kWidths[i];
+            pit_btn_rects_[i] = {x, y, w, h};
+            const Color bg = (i == 4) ? Color{210, 145, 32, 235} : Color{46, 54, 68, 230};
+            ui.fill_round(x, y, w, h, 5.0f, bg);
+            const float tw = Ui::text_width(kLabels[i]);
+            ui.text(x + (w - tw) * 0.5f, y + 9.0f, kLabels[i], Color{250, 250, 250, 255});
+            x += w + gap;
+        }
     }
 
     void open_pit_menu(App& app, const RaceWorld::PitOffer& offer) {
@@ -7851,6 +7915,7 @@ private:
 
     void open_results(App& app) {
         result_tried_ = true, result_exit_ = false, points_phase_ = 0, ranking_shown_.clear();
+        result_page_ = 0, result_page_timer_ = 0.0f;
         trophy_kind_ = -1, inset_shown_ = true;
         entered_name_.clear();
         const bool ahead = results_read_.valid();
@@ -7894,7 +7959,9 @@ private:
             for (char& c : n) c = char(std::toupper(static_cast<unsigned char>(c)));
             race::ResultBoard& board = race_->board();
             const int i = args.empty() ? -1 : int(args[0].to_number());
-            const race::ResultBoard::Row* row = i >= 0 && size_t(i) < board.rows().size() ? &board.rows()[size_t(i)] : nullptr;
+            const int page_base = (points_phase_ == 0 && board.rows().size() > 6) ? result_page_ * 6 : 0;
+            const int row_idx = i >= 0 ? page_base + i : -1;
+            const race::ResultBoard::Row* row = row_idx >= 0 && size_t(row_idx) < board.rows().size() ? &board.rows()[size_t(row_idx)] : nullptr;
             // A championship's points pages (result.strb from frame 31; docs/formats/strobe.md): Drivers Point, each row's
             // points for its place (getPoint("R1") .. "R6": "+10 pt"); past the first race (isStage1) the Point Ranking,
             // the rows in order of the points so far with this race's added ("20 pt" in the time's place).
@@ -7958,8 +8025,14 @@ private:
             }
             // (docs/formats/race_flow.md "The results": the program's callbacks over its rows.)
             if (n == "CB_ISVISIBLE") return V::boolean(row != nullptr);
-            if (n == "CB_STABLE") return V::boolean(row && board.take_changed(size_t(i)));
-            if (n == "CB_PLAYERRANK") return V::number(board.player_row());
+            if (n == "CB_STABLE") return V::boolean(row && board.take_changed(size_t(row_idx)));
+            if (n == "CB_PLAYERRANK") {
+                if (points_phase_ == 0 && board.rows().size() > 6) {
+                    const int pr = board.player_row();
+                    return V::number((pr >= page_base && pr < page_base + 6) ? (pr - page_base) : -1);
+                }
+                return V::number(board.player_row());
+            }
             if (n == "CB_GETNAME") return V::string(row && row->car >= 0 ? race_->car_short_name(size_t(row->car)) : std::string());
             if (n == "CB_GETTIME") return V::string(row ? row->time : std::string());
             if (n == "CB_ENABLEEXIT") return V::number(1);
@@ -8557,6 +8630,7 @@ private:
     std::unique_ptr<race::StrobePlayer> pit_; // the PIT STOP menu
     PitChoice pit_choice_;
     bool pit_open_ = false, pit_touched_ = false;
+    std::array<gt3r::UiRect, 5> pit_btn_rects_{};
     std::unique_ptr<race::StrobePlayer> monitor_; // B-spec's Race Monitor, while it is up
     int monitor_speed_ = 1;                       // its view speed (the monitor's +0x74): the race's steps a frame while it is up
     bool monitor_map_ = true;                     // the course map shown (the monitor's +0x70: MAP_PANEL), else the rows' L / P / Best
@@ -8612,7 +8686,9 @@ private:
     std::string entered_name_;      // the name entered on Prologue's results page
     RaceHud::MovieExternal inset_{"_EXT", 320, 240, 640.0f / 300.0f, 1};
     bool inset_shown_ = true;
-    bool result_rows_up_ = false; // the results page's rows were on the picture last frame (its car icons shown)
+    bool result_rows_up_ = false;
+    int result_page_ = 0;
+    float result_page_timer_ = 0.0f; // the results page's rows were on the picture last frame (its car icons shown)
     // A passed license test's trophy (race/trophy.mdl in the movie's TropyPanel, 0x3E0FF8).
     std::unique_ptr<render::GpuModel> trophy_;
     int trophy_kind_ = -1;
