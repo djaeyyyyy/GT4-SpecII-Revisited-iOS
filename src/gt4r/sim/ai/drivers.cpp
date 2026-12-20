@@ -868,6 +868,11 @@ F Field::braking(Driver& d) {
             avg_wear = ws * 0.25f;
         }
         const float wear_brake_mul = avg_wear < 0.88f ? std::max(0.72f, avg_wear / 0.88f) : 1.0f;
+        // Fuel mass physics bonus (AiMode::Enhanced): lighter car as race progresses accelerates/brakes slightly sharper.
+        const float est_fuel_frac = std::clamp(1.0f - float(session_->state(d.car).lap) * 0.08f, 0.15f, 1.0f);
+        const float fuel_mass_kg = 65.0f * est_fuel_frac;
+        const float car_mass = std::max(600.0f, c.p.mass.host());
+        const float fuel_brake_bonus = (car_mass + 65.0f) / (car_mass + fuel_mass_kg); // ~1.00 full -> ~1.05 near empty
         // Careful Lap 1 / Turn 1: slightly wider braking margin during opening seconds on dense fields.
         const bool lap1_caution = clock_ < (3u * 60u * 30u);
         float wall_brake_mul = lap1_caution ? 0.90f : 1.0f;
@@ -894,7 +899,7 @@ F Field::braking(Driver& d) {
                 if (facing > 0.35f && d.status != 0) wall_brake_mul *= 0.80f;
             }
         }
-        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul);
+        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul * fuel_brake_bonus);
         const LinePoint& first_pt = pts[size_t(bp)];
         float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
         float worst_excess = -1.0e9f;
