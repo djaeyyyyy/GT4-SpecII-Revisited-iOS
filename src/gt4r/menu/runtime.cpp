@@ -788,6 +788,12 @@ void Runtime::run_chain(std::vector<std::shared_ptr<LiveWidget>> chain, size_t a
             if (done) done(true);
             return;
         }
+        // Native Quick Race entry injected inside arcade TopRoot's scrolling carousel.
+        if (name == "onActivate" && project_name_ == "arcade" && chain[at]->name == "QuickRace" && current_page() && current_page()->name == "TopRoot") {
+            quick_race_asked_ = true;
+            if (done) done(true);
+            return;
+        }
         // An activate or cancel function also gets the widget it belongs to (the scripts'
         // `object.getFocusedWidget()` on a page). ❓ From the scripts' use.
         std::vector<Value> call_args = args;

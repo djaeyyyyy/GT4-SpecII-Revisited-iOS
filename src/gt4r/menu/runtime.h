@@ -330,6 +330,7 @@ public:
     script::Value project_value() const { return widget_value(root_widget_); }
     // The player asked for the saved games' page (the title's Save Game, Prologue's save and load items): taken once.
     bool take_saves_asked() { return std::exchange(saves_asked_, false); }
+    bool take_quick_race_asked() { return std::exchange(quick_race_asked_, false); }
     std::string translate(const script::Value& module, const std::string& page, const std::string& key);
     // A text of ours for a key of a page of the text (a mod maker's name under "TunerName"), over every project's.
     void add_text(const std::string& page, const std::string& key, const std::string& text) { added_text_[page][key] = text; }
@@ -397,7 +398,7 @@ private:
 
     FileReader read_;
     Config config_;
-    bool saves_asked_ = false, autosave_due_ = false;
+    bool saves_asked_ = false, quick_race_asked_ = false, autosave_due_ = false;
     std::string options_kept_; // (the options as last written or read: save_options)
     bool warmed_ = false; // warm_while_idle has nothing more to do
     std::unique_ptr<GameState> game_;
