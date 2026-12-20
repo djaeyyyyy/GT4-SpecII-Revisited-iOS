@@ -663,50 +663,34 @@ private:
             std::unordered_map<std::string, int> label_count;
             const std::string player_label = custom_.car.label;
             const CarCatalog::Car* player_car = cars_->find(player_label);
-            maker_count[maker_of(player_label)] = 1;
+            maker_count[maker_of(player_label)] = 1; // re-seeded after ext DB loads
             label_count[player_label] = 1;
-
-            auto try_add = [&](std::vector<PickedCar>& out, const PickedCar& cand, bool strict_maker, int max_non_player_dup) -> bool {
-                if (int(out.size()) >= count || cand.label.empty()) return false;
-                const std::string mk = maker_of(cand.label);
-                const bool is_player_model = (cand.label == player_label);
-                if (is_player_model && label_count[cand.label] >= 2) return false;
-                if (!is_player_model && label_count[cand.label] >= max_non_player_dup) return false;
-                if (strict_maker && maker_count[mk] >= 2) return false;
-                PickedCar chosen = cand;
-                if (is_player_model && chosen.paint == custom_.car.paint) chosen.paint = pick_paint(chosen.label, custom_.car.paint);
-                out.push_back(chosen);
-                ++maker_count[mk];
-                ++label_count[cand.label];
-                return true;
-            };
-
-            auto fill_bucket = [&](std::vector<PickedCar>& out, int target_size,
-                                   const std::vector<const CarCatalog::Car*>& primary,
-                                   const std::vector<const CarCatalog::Car*>& fallback) {
-                for (const CarCatalog::Car* car : primary) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
-                }
-                for (const CarCatalog::Car* car : fallback) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
-                }
-                for (const CarCatalog::Car* car : primary) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
-                }
-                for (const CarCatalog::Car* car : fallback) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
-                }
-            };
 
             // Load optional external car_grid_db.ini (allows flexible mod overrides without rebuilding).
             struct ExtCarInfo { std::string maker, cls, era, hp_tier, pair_group; };
-            std::map<std::string, ExtCarInfo> ext_db;
+            std::map<std::string, ExtCarInfo> ext_by_label;
+            std::map<std::string, ExtCarInfo> ext_by_norm;
             int ext_max_per_maker = 2;
+            bool ext_prefer_pairs = true;
+            bool ext_adjacent_grid_pairs = false;
             float ext_split = 0.50f;
+            auto norm_car_key = [](std::string_view s) {
+                std::string low;
+                low.reserve(s.size());
+                for (unsigned char ch : s) low.push_back(char(std::tolower(ch)));
+                const char* tags[] = {"(jgtc)", "(lm)", "(dtm)", "(etcc)", "(wrc)", "(le mans)", "(d1gp)", "(team oreca)"};
+                for (const char* t : tags) {
+                    const std::string_view tv(t);
+                    size_t at = 0;
+                    while ((at = low.find(tv, at)) != std::string::npos) low.erase(at, tv.size());
+                }
+                std::string out_k;
+                out_k.reserve(low.size());
+                for (unsigned char ch : low) {
+                    if (std::isalnum(ch)) out_k.push_back(char(ch));
+                }
+                return out_k;
+            };
             {
                 auto trim = [](std::string_view sv) {
                     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
@@ -721,8 +705,7 @@ private:
                     std::string section;
                     size_t pos = 0;
                     while (pos < text.size()) {
-                        size_t nl = text.find('
-', pos);
+                        size_t nl = text.find('\n', pos);
                         if (nl == std::string::npos) nl = text.size();
                         std::string line = trim(std::string_view(text).substr(pos, nl - pos));
                         pos = nl + 1;
@@ -737,6 +720,8 @@ private:
                         const std::string val = trim(std::string_view(line).substr(eq + 1));
                         if (section == "settings") {
                             if (key == "max_per_maker") ext_max_per_maker = std::clamp(std::atoi(val.c_str()), 1, 6);
+                            else if (key == "prefer_pairs") ext_prefer_pairs = (std::atoi(val.c_str()) != 0);
+                            else if (key == "adjacent_grid_pairs") ext_adjacent_grid_pairs = (std::atoi(val.c_str()) != 0);
                             else if (key == "multiclass_split") ext_split = std::clamp(float(std::atof(val.c_str())), 0.1f, 0.9f);
                         } else if (section == "cars") {
                             ExtCarInfo info;
@@ -753,13 +738,139 @@ private:
                                 c0 = bar + 1;
                                 ++part;
                             }
-                            if (!key.empty()) ext_db[key] = std::move(info);
+                            if (!key.empty()) {
+                                ext_by_label[key] = info;
+                                const std::string nk = norm_car_key(key);
+                                if (!nk.empty()) ext_by_norm[nk] = std::move(info);
+                            }
                         }
                     }
                     break;
                 }
             }
-            (void)ext_max_per_maker;
+            auto find_ext_car = [&](const CarCatalog::Car& car) -> const ExtCarInfo* {
+                if (const auto it = ext_by_label.find(car.label); it != ext_by_label.end()) return &it->second;
+                const std::string nk_name = norm_car_key(car.name);
+                if (!nk_name.empty()) {
+                    if (const auto it = ext_by_norm.find(nk_name); it != ext_by_norm.end()) return &it->second;
+                }
+                if (!car.maker.empty()) {
+                    const std::string nk_full = norm_car_key(car.maker + " " + car.name);
+                    if (!nk_full.empty()) {
+                        if (const auto it = ext_by_norm.find(nk_full); it != ext_by_norm.end()) return &it->second;
+                    }
+                }
+                return nullptr;
+            };
+            auto ext_maker_of = [&](const std::string& label) -> std::string {
+                if (const CarCatalog::Car* c = cars_->find(label)) {
+                    if (const ExtCarInfo* info = find_ext_car(*c); info && !info->maker.empty()) return info->maker;
+                }
+                return maker_of(label);
+            };
+            auto pair_key_of = [&](const std::string& label) -> std::string {
+                if (const CarCatalog::Car* c = cars_->find(label)) {
+                    if (const ExtCarInfo* info = find_ext_car(*c); info && !info->pair_group.empty()) return info->pair_group;
+                }
+                return ext_maker_of(label);
+            };
+            auto group_pairs = [&](std::vector<PickedCar>& vec) {
+                if (!ext_adjacent_grid_pairs || vec.size() < 3) return;
+                std::vector<PickedCar> ordered;
+                ordered.reserve(vec.size());
+                std::vector<bool> used(vec.size(), false);
+                for (size_t i = 0; i < vec.size(); ++i) {
+                    if (used[i]) continue;
+                    used[i] = true;
+                    const std::string pk = pair_key_of(vec[i].label);
+                    ordered.push_back(vec[i]);
+                    if (pk.empty()) continue;
+                    for (size_t j = i + 1; j < vec.size(); ++j) {
+                        if (!used[j] && pair_key_of(vec[j].label) == pk) {
+                            used[j] = true;
+                            ordered.push_back(vec[j]);
+                        }
+                    }
+                }
+                vec.swap(ordered);
+            };
+
+            maker_count.clear();
+            maker_count[ext_maker_of(player_label)] = 1;
+
+            // One-time auto-export of all cars from the user's disc (100% exact 1:1 labels + names).
+            if (!cars_->cars().empty() && !host::read("config/car_grid_db_export.ini")) {
+                std::string dump;
+                dump.reserve(cars_->cars().size() * 88 + 512);
+                dump += "# Auto-exported full car catalog from your local GT4 / Spec II disc\n";
+                dump += "# You can copy/edit entries from here into config/car_grid_db.ini.\n";
+                dump += "# Format: <car_label> = <maker> | <class> | <era> | <hp_tier> | <pair_group> # <name>\n\n";
+                dump += "[settings]\nmax_per_maker = " + std::to_string(ext_max_per_maker) + "\n";
+                dump += "prefer_pairs = " + std::string(ext_prefer_pairs ? "1" : "0") + "\n";
+                dump += "adjacent_grid_pairs = " + std::string(ext_adjacent_grid_pairs ? "1" : "0") + "\n";
+                dump += "multiclass_split = " + std::to_string(ext_split) + "\n\n[cars]\n";
+                for (const CarCatalog::Car& c : cars_->cars()) {
+                    const ExtCarInfo* info = find_ext_car(c);
+                    const std::string mk = (info && !info->maker.empty()) ? info->maker : (c.maker.empty() ? "Unknown" : c.maker);
+                    std::string cl = (info && !info->cls.empty()) ? info->cls : "";
+                    if (cl.empty()) {
+                        if (is_prototype(c)) cl = "LMP";
+                        else if (is_jgtc_gt500(c)) cl = "GT500";
+                        else if (is_jgtc_gt300(c)) cl = "GT300";
+                        else if (is_tuner_or_gt(c)) cl = "GT2";
+                        else if (is_race_car(c)) cl = "RACE";
+                        else cl = "ROAD";
+                    }
+                    std::string era = (info && !info->era.empty()) ? info->era : "";
+                    if (era.empty()) {
+                        era = (c.year > 0) ? (std::to_string((c.year / 10) * 10) + "s") : "2000s";
+                    }
+                    const std::string hp_tier = (info && !info->hp_tier.empty()) ? info->hp_tier : (is_race_car(c) ? "HIGH" : "MID");
+                    const std::string pg = (info && !info->pair_group.empty()) ? info->pair_group : mk;
+                    dump += c.label + " = " + mk + " | " + cl + " | " + era + " | " + hp_tier + " | " + pg + " # " + c.name + "\n";
+                }
+                const Bytes dump_bytes(dump.begin(), dump.end());
+                host::write("config/car_grid_db_export.ini", dump_bytes);
+            }
+
+            auto try_add = [&](std::vector<PickedCar>& out, const PickedCar& cand, bool strict_maker, int max_non_player_dup) -> bool {
+                if (int(out.size()) >= count || cand.label.empty()) return false;
+                const std::string mk = ext_maker_of(cand.label);
+                const bool is_player_model = (cand.label == player_label);
+                if (is_player_model && label_count[cand.label] >= 2) return false;
+                if (!is_player_model && label_count[cand.label] >= max_non_player_dup) return false;
+                if (strict_maker && maker_count[mk] >= ext_max_per_maker) return false;
+                PickedCar chosen = cand;
+                if (is_player_model && chosen.paint == custom_.car.paint) chosen.paint = pick_paint(chosen.label, custom_.car.paint);
+                out.push_back(chosen);
+                ++maker_count[mk];
+                ++label_count[cand.label];
+                return true;
+            };
+
+            auto fill_bucket = [&](std::vector<PickedCar>& out, int target_size,
+                                   const std::vector<const CarCatalog::Car*>& primary,
+                                   const std::vector<const CarCatalog::Car*>& fallback) {
+                auto add_with_pair = [&](const std::vector<const CarCatalog::Car*>& pool, bool strict_maker, int max_dup) {
+                    for (const CarCatalog::Car* car : pool) {
+                        if (int(out.size()) >= target_size) return;
+                        if (!try_add(out, {car->label, pick_paint(car->label, -1)}, strict_maker, max_dup)) continue;
+                        if (ext_prefer_pairs && strict_maker && int(out.size()) < target_size) {
+                            const std::string pk = pair_key_of(car->label);
+                            if (!pk.empty()) {
+                                for (const CarCatalog::Car* mate : pool) {
+                                    if (mate == car || pair_key_of(mate->label) != pk) continue;
+                                    if (try_add(out, {mate->label, pick_paint(mate->label, -1)}, true, 1)) break;
+                                }
+                            }
+                        }
+                    }
+                };
+                add_with_pair(primary, true, 1);
+                add_with_pair(fallback, true, 1);
+                add_with_pair(primary, false, 2);
+                add_with_pair(fallback, false, 2);
+            };
 
             std::vector<PickedCar> out;
             out.reserve(size_t(count));
@@ -771,9 +882,8 @@ private:
                 // - JGTC      (2): ~50% GT500     (front) + ~50% GT300      (back)
                 std::vector<const CarCatalog::Car*> group_a, group_b, other_race;
                 for (const CarCatalog::Car& car : cars_->cars()) {
-                    const auto eit = ext_db.find(car.label);
-                    if (eit != ext_db.end() && !eit->second.cls.empty()) {
-                        const std::string& cl = eit->second.cls;
+                    if (const ExtCarInfo* einfo = find_ext_car(car); einfo && !einfo->cls.empty()) {
+                        const std::string& cl = einfo->cls;
                         if (gcls == 1) {
                             if (cl == "LMP" || cl == "GT1") group_a.push_back(&car);
                             else if (cl == "GT2" || cl == "TUNED") group_b.push_back(&car);
@@ -806,6 +916,13 @@ private:
                 grid_b.reserve(size_t(count - want_a));
                 fill_bucket(grid_a, want_a, group_a, other_race);
                 fill_bucket(grid_b, count - int(grid_a.size()), group_b, other_race);
+                if (ext_adjacent_grid_pairs) {
+                    group_pairs(grid_a);
+                    group_pairs(grid_b);
+                } else {
+                    std::shuffle(grid_a.begin(), grid_a.end(), rng);
+                    std::shuffle(grid_b.begin(), grid_b.end(), rng);
+                }
                 // Place faster class (Prototype / GT500) ahead of slower class (GT / Tuned / GT300).
                 out.insert(out.end(), grid_a.begin(), grid_a.end());
                 out.insert(out.end(), grid_b.begin(), grid_b.end());
@@ -878,6 +995,11 @@ private:
                         }
                         fill_bucket(out, count, class_pool, rest_pool);
                     }
+                }
+                if (ext_adjacent_grid_pairs) {
+                    group_pairs(out);
+                } else {
+                    std::shuffle(out.begin(), out.end(), rng);
                 }
             }
             while (int(out.size()) < count) {
