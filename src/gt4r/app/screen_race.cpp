@@ -5910,7 +5910,9 @@ private:
         }
         RaceWorld& world = race_->world();
         pit_choice_ = PitChoice{};
-        pit_choice_.tires = offer.tires, pit_choice_.fuel = offer.fuel;
+        const bool custom_race = (sequence_ == "single_race");
+        pit_choice_.tires = custom_race ? true : offer.tires;
+        pit_choice_.fuel = custom_race ? true : offer.fuel;
         for (int a = 0; a < 2; ++a) {
             std::vector<int>& kinds = pit_choice_.kinds[size_t(a)];
             kinds = world.pit_tire_kinds(0, a);
@@ -5926,10 +5928,11 @@ private:
             const auto at = std::find(kinds.begin(), kinds.end(), own);
             pit_choice_.tire[size_t(a)] = offer.tires && at != kinds.end() ? int(at - kinds.begin()) : int(kinds.size());
         }
-        pit_choice_.feed = offer.fuel ? 1 : 0;
-        pit_choice_.bspec = offer.bspec ? 1 : 0;
-        // (SCPS-17001 v1.05: no driving mode at the pit, its menu has no such item and its program no command to change it)
-        if (race_->release() == sim::Release::Japan) pit_choice_.mode = false;
+        pit_choice_.feed = pit_choice_.fuel ? 1 : 0;
+        pit_choice_.bspec = (custom_race && spectator_) ? 1 : (offer.bspec ? 1 : 0);
+        // In Custom Race (single_race), always allow switching A-Spec/B-Spec mode, tires, and fuel at pit stops.
+        if (custom_race) pit_choice_.mode = !setup_.auto_drive;
+        else if (race_->release() == sim::Release::Japan) pit_choice_.mode = false;
         pit_open_ = true, pit_touched_ = false;
         LOG_INFO("Drive: the pit stop menu at %.1f s (tires %d, fuel %d)", double(race_->flow().time_ms()) / 1000, int(offer.tires), int(offer.fuel));
         if (!pit_movie_) return;
@@ -6770,6 +6773,7 @@ private:
         guide_page_ = guide, guide_told_ = false;
         quick_ = true, option_ = false, spectator_ = false, paused_ = false;
         grid_scroll_ready_ = false;
+        grid_pos_patched_ = false;
         if (refill) fill_quick_work(can_replay);
         else menu::quick_work(menus_->game()).set("canReplay", can_replay);
         menu::quick_work(menus_->game()).set("dispGuidePage", guide ? 1 : 0); // (Prologue's lesson: its guide film's page)
@@ -8314,24 +8318,11 @@ private:
         w.visible_slots.assign(kGridVisibleRows, 0);
         grid_visible_pos_.fill(0);
 
-        const bool player_visible = (grid_player_slot_ >= grid_scroll_ && grid_player_slot_ < grid_scroll_ + kGridVisibleRows);
-        const bool pin_top = !player_visible && kGridStickyMode == GridStickyMode::Directional && grid_player_slot_ < grid_scroll_;
-        const bool pin_bottom = !player_visible && !pin_top;
-
+        // Pure consecutive 6-row window (no sticky player row; Circle jumps straight back to the player).
         grid_sticky_slot_ = -1;
         s32 player_vis = -1;
         for (int r = 0; r < kGridVisibleRows; ++r) {
-            int slot = 0;
-            if (pin_top && r == 0) {
-                slot = grid_player_slot_;
-                grid_sticky_slot_ = r;
-            } else if (pin_bottom && r == kGridVisibleRows - 1) {
-                slot = grid_player_slot_;
-                grid_sticky_slot_ = r;
-            } else {
-                const int list_offset = pin_top ? (r - 1) : r;
-                slot = std::clamp(grid_scroll_ + list_offset, 0, n - 1);
-            }
+            const int slot = std::clamp(grid_scroll_ + r, 0, n - 1);
             w.visible_slots[size_t(r)] = s32(slot);
             grid_visible_pos_[size_t(r)] = slot;
             if (slot == grid_player_slot_) player_vis = s32(r);
@@ -8340,6 +8331,7 @@ private:
         if (restart_page) {
             try {
                 menus_->start_project(menu::quick_project(sequence_));
+                grid_pos_patched_ = false;
             } catch (const std::exception& e) {
                 menus_->note(std::string("grid scroll stopped: ") + e.what());
             }
@@ -8421,47 +8413,53 @@ private:
         }
     }
 
-    // Minimal overlay ONLY: keeps GT4's native center table completely uncovered, showing:
-    //  1) a compact range badge above the table (e.g. "1-6 / 12"), and
-    //  2) updated position numbers over the left Pos. digits whenever scrolled past 1..6 (or sticky row).
+    // Mutates GT4's OWN native italic Pos. TextFace widgets (1..6 -> actual grid numbers 1..32).
+    // Draws ZERO overlay boxes or badges — 100% native font, color, italic style, and centering!
+    void patch_native_grid_pos_digits() {
+        if (!menus_ || grid_pos_patched_) return;
+        struct Found {
+            std::shared_ptr<menu::LiveWidget> w;
+            int digit = 0;
+        };
+        std::vector<Found> candidates;
+        const std::function<void(const std::shared_ptr<menu::LiveWidget>&)> scan = [&](const std::shared_ptr<menu::LiveWidget>& w) {
+            if (!w) return;
+            if (w->is("TextFace")) {
+                const std::string t = w->get("text").to_string();
+                if (t.size() == 1 && t[0] >= '1' && t[0] <= '6') {
+                    // Only consider widgets whose name/ancestor matches the grid's position column,
+                    // avoiding unrelated "1".."6" labels (e.g. laps or page numbers).
+                    const std::string& nm = w->name;
+                    const bool pos_named = (nm.find("Pos") != std::string::npos || nm.find("pos") != std::string::npos ||
+                                            nm.find("Num") != std::string::npos || nm.find("num") != std::string::npos ||
+                                            nm.find("Rank") != std::string::npos || nm.find("Order") != std::string::npos ||
+                                            nm.find("No") != std::string::npos || nm.find("no") != std::string::npos ||
+                                            nm.find("Grid") != std::string::npos || nm.find("grid") != std::string::npos);
+                    if (pos_named) candidates.push_back({w, int(t[0] - '1')});
+                }
+            }
+            for (const std::shared_ptr<menu::LiveWidget>& c : w->children) scan(c);
+        };
+        for (const std::shared_ptr<menu::LiveWidget>& page : menus_->open_pages()) scan(page);
+        if (candidates.empty()) return;
+        for (const Found& f : candidates) {
+            if (f.digit < 0 || f.digit >= kGridVisibleRows) continue;
+            const int actual = grid_visible_pos_[size_t(f.digit)] + 1;
+            f.w->set_property("text", script::Value::string(std::to_string(actual)));
+            // Keep 2-digit numbers (10..32) crisp and centered inside the native italic Pos. cell.
+            f.w->set_property("scale_x", script::Value::number(actual >= 10 ? 0.78f : 1.0f));
+        }
+        grid_pos_patched_ = true;
+    }
+
     void render_quick_grid(Ui& ui) {
         sync_quick_grid();
         const int n = int(grid_order_.size());
         if (n <= kGridVisibleRows) return;
-
-        const float scale = float(Ui::kHeight) / 480.0f;
-        const float ox = (ui.width() - 640.0f * scale) * 0.5f;
         grid_panel_rect_ = native_grid_rect(ui.width());
         grid_sticky_active_ = false;
         grid_sticky_rect_ = {};
-
-        // Compact range indicator pill cleanly tucked above the right edge of the center table (never covers text)
-        const std::string badge = std::to_string(grid_scroll_ + 1) + "-" + std::to_string(std::min(n, grid_scroll_ + kGridVisibleRows)) + " / " + std::to_string(n);
-        const float bw = Ui::text_width(badge) + 14.0f;
-        const float bx = ox + 568.0f * scale - bw;
-        const float by = 82.0f * scale;
-        ui.fill_round(bx, by, bw, 16.0f, 4.0f, Color{10, 14, 22, 195});
-        ui.text(bx + 7.0f, by + 4.0f, badge, colors::kAccent);
-
-        // Update the Pos. column digits ONLY for rows whose real grid number != static slot (r + 1).
-        const float row_y0 = 148.0f * scale;
-        const float row_step = 32.0f * scale;
-        const float pos_x = ox + 78.0f * scale;
-        const float pos_w = 24.0f * scale;
-        for (int r = 0; r < kGridVisibleRows; ++r) {
-            const int actual = grid_visible_pos_[size_t(r)];
-            const float ry = row_y0 + float(r) * row_step;
-            if (r == grid_sticky_slot_) {
-                grid_sticky_active_ = true;
-                grid_sticky_rect_ = {ox + 72.0f * scale, ry, 496.0f * scale, row_step};
-            }
-            if (actual != r) {
-                ui.fill_round(pos_x, ry + 3.0f, pos_w, row_step - 6.0f, 3.0f, Color{14, 16, 22, 235});
-                const Color col = (actual == grid_player_slot_) ? Color{255, 200, 70, 255} : Color{235, 238, 244, 255};
-                const std::string num = std::to_string(actual + 1);
-                ui.text(pos_x + (pos_w - Ui::text_width(num)) * 0.5f, ry + row_step * 0.5f - 4.0f, num, col);
-            }
-        }
+        patch_native_grid_pos_digits();
     }
 
     std::vector<int> grid_order_;
@@ -8470,6 +8468,7 @@ private:
     int grid_scroll_ = 0;
     int grid_sticky_slot_ = -1;
     bool grid_scroll_ready_ = false;
+    bool grid_pos_patched_ = false;
     float grid_tap_timer_ = 0.0f;
     bool grid_dragging_ = false;
     float grid_drag_last_y_ = 0.0f;
