@@ -972,6 +972,14 @@ void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool pla
         if (ended_[i]) session_->set_ended_kind(i, u8(field_->kind(i)));
     if (field_ && session_) // (each driver deciding within the step; the player's own input kept once he drives)
         field_->step(*session_, driven, computer_player_ && !player_by_computer ? 0 : -1, hold ? std::max(1u, hold_left) : 0);
+        for (size_t i = 0; i < car_visuals_.size(); ++i) {
+            if (field_->is_dnf_retired(i) && !session_->gt4_record(i).phases.finished) {
+                session_->set_finished(i);
+            }
+            if (field_->is_dnf_hidden(i)) {
+                session_->set_ghost(i, true);
+            }
+        }
     else if (hold && session_) session_->hold_once(inputs);
     else if (hold) {
         // The stand-in has no hold: the cars stand on their brakes.
