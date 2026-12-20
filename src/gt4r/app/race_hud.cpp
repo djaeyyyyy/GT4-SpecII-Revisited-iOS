@@ -823,11 +823,7 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             }
         }
     }
-}
-
-bool RaceHud::ready() const { return impl_->layout.valid() && impl_->pack && !impl_->font_by_name.empty(); }
-bool RaceHud::split_ready() const { return ready() && impl_->split[0].valid() && impl_->split[1].valid(); }
-bool RaceHud::mph() const { return impl_->mph;     if (pos_offset > 0) {
+    if (pos_offset > 0) {
         const auto f = m.font("hb_24", 100, 0);
         if (f.font) {
             SDL_Texture*& atlas = m.atlases[{f.font, f.variant}];
@@ -861,6 +857,10 @@ bool RaceHud::mph() const { return impl_->mph;     if (pos_offset > 0) {
         }
     }
 }
+
+bool RaceHud::ready() const { return impl_->layout.valid() && impl_->pack && !impl_->font_by_name.empty(); }
+bool RaceHud::split_ready() const { return ready() && impl_->split[0].valid() && impl_->split[1].valid(); }
+bool RaceHud::mph() const { return impl_->mph; }
 void RaceHud::set_mph(bool on) {
     if (impl_->mph == on) return;
     impl_->mph = on;
