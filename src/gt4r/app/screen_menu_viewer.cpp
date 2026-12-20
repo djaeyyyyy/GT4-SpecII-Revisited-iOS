@@ -472,8 +472,15 @@ private:
         if (menu_button_.w > 0 && !qr_overlay_)
             for (const gt3r::PointerInput::Action& a : app.pointer())
                 if (a.kind == gt3r::PointerInput::Action::Kind::Click && menu_button_.contains(a.x, a.y)) return use_button(app);
-        if (on_gt4_title() && update_quick_race_menu(app, m)) return;
-        if (!on_gt4_title()) qr_overlay_ = false, qr_top_selected_ = false;
+        if (on_gt4_title()) ensure_quick_race_in_toproot();
+        else qr_overlay_ = false, qr_injected_page_ = nullptr;
+        if (runtime_ && runtime_->take_quick_race_asked()) {
+            qr_overlay_ = true;
+            qr_sel_ = 0;
+            play_ui_sfx(app, "ok");
+            return;
+        }
+        if (on_gt4_title() && qr_overlay_ && update_quick_race_overlay(app, m)) return;
         try {
             static const std::pair<PadButton, menu::Key> keys[] = {
                 {PadButton::Cross, menu::Key::Accept}, {PadButton::Triangle, menu::Key::Cancel}, {PadButton::Start, menu::Key::Start},
@@ -785,10 +792,7 @@ private:
                 if (log[i].find("stopped:") != std::string::npos || log[i].find("script error") != std::string::npos)
                     for (const std::string& line : Ui::wrap(log[i], x - 4)) ui.text(2, y, line, colors::kBad), y += 12;
         }
-        if (on_gt4_title()) {
-            if (qr_overlay_) draw_qr_overlay(ui, x, scale);
-            else draw_qr_top_item(ui, x, scale);
-        }
+        if (on_gt4_title() && qr_overlay_) draw_qr_overlay(ui, x, scale);
         if (player_ && !qr_overlay_) draw_menu_button(ui, x, scale);
         const size_t lines = player_ ? 0 : std::min<size_t>(log.size(), 26);
         for (size_t i = 0; i < lines; ++i) ui.text(2, 14 + float(i) * 12, Ui::clip(log[log.size() - lines + i], x - 4), colors::kDim);
@@ -1277,7 +1281,7 @@ private:
         SDL_RenderGeometry(r, src, right_v, 6, nullptr, 0);
     }
 
-    // ---- Native Quick Race entry on Title (TopRoot) & 2x2 Arcade-style selection ------------------------------------
+    // ---- Native Quick Race entry injected directly into TopRoot's real scrolling carousel ----------------------------
     bool on_gt4_title() const {
         return player_ && runtime_ && live_drawer_ && !runtime_->is_prologue() && !runtime_->finished() &&
                where() == std::pair<std::string, std::string>{"arcade", "TopRoot"};
@@ -1311,27 +1315,65 @@ private:
         }
         return all.empty() ? nullptr : all.back();
     }
-    bool gt_mode_focused() const {
-        if (!runtime_) return false;
-        const LiveWidget* page = runtime_->current_page();
-        if (!page) return false;
-        const std::shared_ptr<LiveWidget> f = page->focus.lock();
-        if (!f) return false;
-        if (f->name.find("GTMode") != std::string::npos || f->name.find("GT_Mode") != std::string::npos ||
-            f->name.find("gtmode") != std::string::npos || f->name.find("Home") != std::string::npos ||
-            f->name.find("Simulation") != std::string::npos)
-            return true;
-        std::vector<std::shared_ptr<LiveWidget>> sub;
-        collect_text_widgets(f, sub);
-        for (const auto& w : sub) {
-            const std::string t = w->data.text("text");
-            if (t.find("Gran Turismo") != std::string::npos) return true;
+    static std::shared_ptr<LiveWidget> clone_carousel_item(const std::shared_ptr<LiveWidget>& src, const std::shared_ptr<script::Module>& parent, bool is_root) {
+        auto dst = std::make_shared<LiveWidget>();
+        dst->data = src->data;
+        dst->name = is_root ? std::string("QuickRace") : src->name;
+        dst->parent = parent;
+        dst->members = src->members;
+        if (is_root) {
+            if (const std::optional<menu::Rect> r = src->data.rect("geometry")) {
+                dst->set_property("y", script::Value::number(r->y + r->h));
+            }
+            dst->set_property("visible", script::Value::integer(1));
+        } else {
+            if (!src->data.text("text").empty()) dst->set_property("text", script::Value::string("Quick Race"));
+            if (!src->data.text("value").empty()) dst->set_property("value", script::Value::string("Quick Race"));
         }
-        // Also match if widget is Replay Theater / Movie / bottom title entry so Down always reaches Quick Race cleanly.
-        if (f->name.find("Replay") != std::string::npos || f->name.find("Theater") != std::string::npos ||
-            f->name.find("Option") != std::string::npos)
-            return true;
-        return false;
+        for (const auto& ch : src->children) {
+            dst->children.push_back(clone_carousel_item(ch, dst, false));
+        }
+        return dst;
+    }
+    static std::shared_ptr<LiveWidget> find_title_carousel(const std::shared_ptr<LiveWidget>& node, int& gt_idx) {
+        if (!node) return nullptr;
+        int match_count = 0;
+        int found_gt = -1;
+        for (size_t i = 0; i < node->children.size(); ++i) {
+            const std::string& nm = node->children[i]->name;
+            if (nm == "Arcade" || nm == "GTMode" || nm == "GT_Mode" || nm == "Simulation" ||
+                nm == "Replay" || nm == "ReplayTheater" || nm == "Save" || nm == "Option") {
+                match_count++;
+                if (nm == "GTMode" || nm == "GT_Mode" || nm == "Simulation") found_gt = int(i);
+            }
+        }
+        if (match_count >= 2) {
+            gt_idx = found_gt;
+            return node;
+        }
+        for (const auto& ch : node->children) {
+            if (auto found = find_title_carousel(ch, gt_idx)) return found;
+        }
+        return nullptr;
+    }
+    void ensure_quick_race_in_toproot() {
+        if (!runtime_) return;
+        LiveWidget* page = runtime_->current_page();
+        if (!page || qr_injected_page_ == page) return;
+        qr_injected_page_ = page;
+        int gt_idx = -1;
+        std::shared_ptr<LiveWidget> carousel;
+        for (const auto& ch : page->children) {
+            if ((carousel = find_title_carousel(ch, gt_idx))) break;
+        }
+        if (!carousel || carousel->children.empty()) return;
+        for (const auto& ch : carousel->children) {
+            if (ch->name == "QuickRace") return;
+        }
+        const size_t src_idx = (gt_idx >= 0 && size_t(gt_idx) < carousel->children.size()) ? size_t(gt_idx) : 0;
+        const std::shared_ptr<LiveWidget> item = clone_carousel_item(carousel->children[src_idx], carousel, true);
+        const size_t insert_at = std::min(src_idx + 1, carousel->children.size());
+        carousel->children.insert(carousel->children.begin() + ptrdiff_t(insert_at), item);
     }
     void launch_qr_slot(App& app, int slot) {
         qr_overlay_ = false;
@@ -1344,112 +1386,44 @@ private:
             default: break;
         }
     }
-    bool update_quick_race_menu(App& app, const MenuInput& m) {
-        if (qr_overlay_) {
-            if (m.pressed(PadButton::Left) && (qr_sel_ % 2 == 1)) qr_sel_ -= 1, play_ui_sfx(app, "cursor");
-            else if (m.pressed(PadButton::Right) && (qr_sel_ % 2 == 0)) qr_sel_ += 1, play_ui_sfx(app, "cursor");
-            else if (m.pressed(PadButton::Up) && qr_sel_ >= 2) qr_sel_ -= 2, play_ui_sfx(app, "cursor");
-            else if (m.pressed(PadButton::Down) && qr_sel_ < 2) qr_sel_ += 2, play_ui_sfx(app, "cursor");
-            else if (m.pressed(PadButton::Cross) || m.pressed(PadButton::Start)) {
-                launch_qr_slot(app, qr_sel_);
-                return true;
-            } else if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle) || m.pressed(PadButton::Square)) {
-                qr_overlay_ = false;
-                play_ui_sfx(app, "cancel");
-                return true;
-            }
-            for (const gt3r::PointerInput::Action& a : app.pointer()) {
-                if (a.kind != gt3r::PointerInput::Action::Kind::Click) continue;
-                for (int i = 0; i < 4; ++i) {
-                    if (qr_card_rect_[i].w > 0 && qr_card_rect_[i].contains(a.x, a.y)) {
-                        qr_sel_ = i;
-                        launch_qr_slot(app, i);
-                        return true;
-                    }
+    bool update_quick_race_overlay(App& app, const MenuInput& m) {
+        if (m.pressed(PadButton::Left) && (qr_sel_ % 2 == 1)) qr_sel_ -= 1, play_ui_sfx(app, "cursor");
+        else if (m.pressed(PadButton::Right) && (qr_sel_ % 2 == 0)) qr_sel_ += 1, play_ui_sfx(app, "cursor");
+        else if (m.pressed(PadButton::Up) && qr_sel_ >= 2) qr_sel_ -= 2, play_ui_sfx(app, "cursor");
+        else if (m.pressed(PadButton::Down) && qr_sel_ < 2) qr_sel_ += 2, play_ui_sfx(app, "cursor");
+        else if (m.pressed(PadButton::Cross) || m.pressed(PadButton::Start)) {
+            launch_qr_slot(app, qr_sel_);
+            return true;
+        } else if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle) || m.pressed(PadButton::Square)) {
+            qr_overlay_ = false;
+            play_ui_sfx(app, "cancel");
+            return true;
+        }
+        for (const gt3r::PointerInput::Action& a : app.pointer()) {
+            if (a.kind != gt3r::PointerInput::Action::Kind::Click) continue;
+            for (int i = 0; i < 4; ++i) {
+                if (qr_card_rect_[i].w > 0 && qr_card_rect_[i].contains(a.x, a.y)) {
+                    qr_sel_ = i;
+                    launch_qr_slot(app, i);
+                    return true;
                 }
             }
-            return true;
         }
-
-        // Native Quick Race entry underneath Gran Turismo Mode on TopRoot.
-        for (const gt3r::PointerInput::Action& a : app.pointer()) {
-            if (a.kind == gt3r::PointerInput::Action::Kind::Click && qr_top_rect_.w > 0 && qr_top_rect_.contains(a.x, a.y)) {
-                qr_top_selected_ = true;
-                qr_overlay_ = true;
-                qr_sel_ = 0;
-                play_ui_sfx(app, "ok");
-                return true;
-            }
-        }
-        if (qr_top_selected_) {
-            if (m.pressed(PadButton::Up)) {
-                qr_top_selected_ = false;
-                play_ui_sfx(app, "cursor");
-                return true;
-            }
-            if (m.pressed(PadButton::Cross) || m.pressed(PadButton::Start)) {
-                qr_overlay_ = true;
-                qr_sel_ = 0;
-                play_ui_sfx(app, "ok");
-                return true;
-            }
-            if (m.pressed(PadButton::Down)) return true; // bottom item
-            if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle) || m.pressed(PadButton::Square)) {
-                qr_top_selected_ = false;
-                return false;
-            }
-            return true;
-        }
-        if (m.pressed(PadButton::Down) && gt_mode_focused()) {
-            qr_top_selected_ = true;
-            play_ui_sfx(app, "cursor");
-            return true;
-        }
-        return false;
-    }
-    void draw_qr_top_item(Ui& ui, float x, float scale) {
-        (void)ui;
-        std::shared_ptr<LiveWidget> ref = find_gt_mode_label();
-        menu::Project* proj = ref ? runtime_->project() : nullptr;
-        std::string page_name = (ref && runtime_->current_page()) ? runtime_->current_page()->name : std::string();
-        if (!ref) {
-            if (std::optional<GameButton> g = game_button()) {
-                ref = g->button->child(g->label);
-                proj = g->files;
-                page_name = g->page;
-            }
-        }
-        const float item_w = 200.0f;
-        const float item_h = 22.0f;
-        const float px = x + (320.0f - item_w * 0.5f) * scale;
-        const float page_y = 414.0f; // cleanly below GT Mode / Replay Theater and above copyright line
-        qr_top_rect_ = {px, page_y * scale, item_w * scale, item_h * scale};
-
-        if (ref && proj && !page_name.empty()) {
-            LiveWidget c;
-            c.data = ref->data;
-            c.set_property("x", script::Value::number(0));
-            c.set_property("y", script::Value::number(0));
-            c.set_property("w", script::Value::number(item_w));
-            c.set_property("h", script::Value::number(item_h));
-            c.set_property("text", script::Value::string("Quick Race"));
-            c.set_property("align", script::Value::integer(4));
-            c.set_property("adjust_scale", script::Value::integer(1));
-            c.set_property("visible", script::Value::integer(1));
-            c.set_property("opacity", script::Value::number(qr_top_selected_ ? 1.0 : 0.72));
-            live_drawer_->draw_at(*proj, page_name, c, px, page_y * scale, scale);
-        }
+        return true;
     }
     void draw_qr_overlay(Ui& ui, float x, float scale) {
-        static const char* kTitles[4] = {"Custom Mode", "Gran Turismo Mode", "Mission Mode", "LAN Mode"};
+        // Slot layout (2x2 Arcade Mode Selection style):
+        //   [0] Custom race      |  [1] Events
+        //   [2] Missions         |  [3] Multi-LAN Race
+        static const char* kTitles[4] = {"Custom race", "Events", "Missions", "Multi-LAN Race"};
         static const char* kDescs[4] = {
-            "Custom Mode: Configure your own race, course, laps, and AI grid",
-            "Gran Turismo Mode: Race any GT mode championship or event with any car",
-            "Mission Mode: Jump straight into GT4 Driving Missions",
-            "LAN Mode: Race over local network or internet in Multi-LAN Race",
+            "Custom race: Configure your own race, course, laps, and AI grid",
+            "Events: Compete in Gran Turismo mode races and championships with any car",
+            "Missions: Jump straight into GT4 Driving Missions",
+            "Multi-LAN Race: Race over local network or internet lobbies",
         };
-        // Full-screen translucent wash so the live disc background shows softly behind the native 2x2 grid.
-        ui.fill(0, 0, ui.width(), float(Ui::kHeight), Color{10, 14, 22, 185});
+        // Subtle light-grey Arcade Mode Selection translucent wash so the live feathered background shows smoothly.
+        ui.fill(0, 0, ui.width(), float(Ui::kHeight), Color{18, 22, 30, 120});
 
         // Native font widget template from the current disc page (fallback: ConfirmDialog label).
         std::shared_ptr<LiveWidget> label_ref = find_gt_mode_label();
@@ -1458,19 +1432,47 @@ private:
         menu::Project* text_proj = label_ref ? runtime_->project() : (g ? g->files : nullptr);
         const std::string text_page = label_ref ? (runtime_->current_page() ? runtime_->current_page()->name : std::string()) : (g ? g->page : std::string());
 
-        // Borrow real disc icons from Arcade project (zero newly created icons).
-        std::vector<std::shared_ptr<LiveWidget>> disc_icons;
-        menu::Project* icon_proj = nullptr;
-        std::string icon_page;
-        if (std::shared_ptr<LiveWidget> mode_root = runtime_->borrowed_page("arcade", "ModeRoot", icon_proj)) {
-            icon_page = mode_root->name;
-            collect_image_widgets(mode_root, disc_icons);
-        }
-        if (disc_icons.empty() && runtime_->current_page()) {
-            icon_proj = runtime_->project();
-            icon_page = runtime_->current_page()->name;
-            collect_image_widgets(runtime_->current_page() ? std::make_shared<LiveWidget>(*runtime_->current_page()) : nullptr, disc_icons);
-        }
+        // Borrow 100% REAL native disc icons (zero generated/custom icons).
+        // Prefer Arcade ModeRoot's authentic icons and also check GTmode TopRoot for mission/event icons.
+        struct IconSource {
+            menu::Project* proj = nullptr;
+            std::string page;
+            std::shared_ptr<LiveWidget> widget;
+            std::string key;
+        };
+        std::vector<IconSource> pool;
+        auto gather_from = [&](const char* proj_name, const char* page_name) {
+            menu::Project* pr = nullptr;
+            if (std::shared_ptr<LiveWidget> root = runtime_->borrowed_page(proj_name, page_name, pr)) {
+                if (!pr) return;
+                std::vector<std::shared_ptr<LiveWidget>> imgs;
+                collect_image_widgets(root, imgs);
+                for (const auto& w : imgs) {
+                    std::string k = w->name + " " + w->data.text("image_path");
+                    for (char& ch : k) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                    pool.push_back({pr, root->name, w, std::move(k)});
+                }
+            }
+        };
+        gather_from("arcade", "ModeRoot");
+        gather_from("arcade", "TopRoot");
+        gather_from("gtmode", "TopRoot");
+
+        auto pick_icon = [&](int slot) -> const IconSource* {
+            if (pool.empty()) return nullptr;
+            static const char* kKw0[] = {"single", "helmet", "race", "arcade"};
+            static const char* kKw1[] = {"flag", "event", "cup", "trophy", "beginner", "championship"};
+            static const char* kKw2[] = {"mission", "license", "school", "time", "trial", "steer"};
+            static const char* kKw3[] = {"2p", "battle", "lan", "net", "multi", "versus"};
+            const char* const* kws = (slot == 0) ? kKw0 : (slot == 1) ? kKw1 : (slot == 2) ? kKw2 : kKw3;
+            const size_t nkw = (slot == 0) ? 4 : 6;
+            for (size_t j = 0; j < nkw; ++j) {
+                for (const IconSource& is : pool) {
+                    if (is.key.find(kws[j]) != std::string::npos) return &is;
+                }
+            }
+            return &pool[size_t(slot) % pool.size()];
+        };
 
         auto draw_native_text = [&](const char* txt, float px, float py, float pw, float ph, float opacity) {
             if (!label_ref || !text_proj) return;
@@ -1488,16 +1490,16 @@ private:
             live_drawer_->draw_at(*text_proj, text_page, c, px, py, scale);
         };
 
-        // Header label in the middle band (Arcade Mode Selection feel).
-        draw_native_text("Quick Race", x + 160.0f * scale, 212.0f * scale, 320.0f * scale, 36.0f * scale, 0.92f);
+        // Subtle Mode Selection header centered between top & bottom rows (matching native Arcade Mode Selection).
+        draw_native_text("Quick Race", x + 160.0f * scale, 214.0f * scale, 320.0f * scale, 34.0f * scale, 0.88f);
 
-        // 2x2 grid card geometry inside 4:3 (640x480) centered area.
+        // 2x2 grid card geometry inside centered 4:3 (640x480) canvas.
         const float card_w = 188.0f * scale;
         const float card_h = 84.0f * scale;
         const float gap_x = 128.0f * scale;
         const float left_x = x + (640.0f * scale - (2.0f * card_w + gap_x)) * 0.5f;
-        const float top_y = 74.0f * scale;
-        const float row_gap = 148.0f * scale;
+        const float top_y = 66.0f * scale;
+        const float row_gap = 152.0f * scale;
 
         for (int i = 0; i < 4; ++i) {
             const int col = i % 2;
@@ -1507,7 +1509,7 @@ private:
             const bool sel = (i == qr_sel_);
             qr_card_rect_[i] = {cx, cy, card_w, card_h + 32.0f * scale};
 
-            // Draw card frame reusing native ConfirmDialog button frame assets (bg / bgf).
+            // Native ConfirmDialog button frame (bg / bgf).
             if (g) {
                 const menu::Rect own = g->button->data.rect("geometry").value_or(menu::Rect{0, 0, 120, 32});
                 if (own.h > 0 && own.w > 0) {
@@ -1532,28 +1534,27 @@ private:
                 }
             }
 
-            // If real disc ImageFace icon exists in ModeRoot, draw it centered inside the card.
-            if (icon_proj && !disc_icons.empty()) {
-                const std::shared_ptr<LiveWidget>& ic = disc_icons[size_t(i) % disc_icons.size()];
-                const float iw = 52.0f, ih = 52.0f;
+            // Draw real matched native GT4 disc icon inside the card.
+            if (const IconSource* ic = pick_icon(i)) {
+                const float iw = 54.0f, ih = 54.0f;
                 LiveWidget c;
-                c.data = ic->data;
+                c.data = ic->widget->data;
                 c.set_property("x", script::Value::number(0));
                 c.set_property("y", script::Value::number(0));
                 c.set_property("w", script::Value::number(iw));
                 c.set_property("h", script::Value::number(ih));
                 c.set_property("visible", script::Value::integer(1));
-                c.set_property("opacity", script::Value::number(sel ? 1.0 : 0.75));
-                live_drawer_->draw_at(*icon_proj, icon_page, c, cx + (card_w - iw * scale) * 0.5f, cy + (card_h - ih * scale) * 0.5f, scale);
+                c.set_property("opacity", script::Value::number(sel ? 1.0 : 0.78));
+                live_drawer_->draw_at(*ic->proj, ic->page, c, cx + (card_w - iw * scale) * 0.5f, cy + (card_h - ih * scale) * 0.5f, scale);
             }
 
             // Native italic label right underneath the card frame.
-            draw_native_text(kTitles[i], cx - 10.0f * scale, cy + card_h + 6.0f * scale, card_w + 20.0f * scale, 26.0f * scale, sel ? 1.0f : 0.65f);
+            draw_native_text(kTitles[i], cx - 10.0f * scale, cy + card_h + 6.0f * scale, card_w + 20.0f * scale, 26.0f * scale, sel ? 1.0f : 0.70f);
         }
 
-        // Bottom bar description (native italic font).
-        ui.fill(0, 444.0f * scale, ui.width(), 36.0f * scale, Color{0, 0, 0, 210});
-        draw_native_text(kDescs[qr_sel_], x + 20.0f * scale, 450.0f * scale, 600.0f * scale, 24.0f * scale, 0.95f);
+        // Full-width bottom description bar (native italic font).
+        ui.fill(0, 444.0f * scale, ui.width(), 36.0f * scale, Color{0, 0, 0, 215});
+        draw_native_text(kDescs[qr_sel_], x + 20.0f * scale, 450.0f * scale, 600.0f * scale, 24.0f * scale, 0.96f);
     }
 
     // The menus' pointer (menu_cursor.h).
@@ -1615,10 +1616,9 @@ private:
     SDL_Texture* page_picture_ = nullptr; // the pages as a picture, while something needs it
     SDL_Texture* side_blur_ = nullptr;     // Opsi C smooth ambient blur target (24x18)
     SDL_Texture* side_blur_mid_ = nullptr; // Opsi C intermediate downsample target (64x48)
-    bool qr_top_selected_ = false;        // native Quick Race row selected under Gran Turismo Mode
-    bool qr_overlay_ = false;             // 2x2 native Quick Race mode selection overlay open
-    int qr_sel_ = 0;                      // active slot in 2x2 Quick Race grid (0..3)
-    gt3r::UiRect qr_top_rect_{};
+    const LiveWidget* qr_injected_page_ = nullptr; // tracks TopRoot instance with native QuickRace item injected
+    bool qr_overlay_ = false;                      // 2x2 native Quick Race mode selection overlay open
+    int qr_sel_ = 0;                               // active slot in 2x2 Quick Race grid (0..3)
     gt3r::UiRect qr_card_rect_[4]{};
     SDL_Texture* held_ = nullptr; // a block transition's screen
     SDL_Texture* trail_ = nullptr; // a cross transition's last picture

@@ -266,13 +266,6 @@ public:
                               : start_ == QuickRaceStart::Missions ? "MISSION MODE"
                               : "QUICK RACE";
         page_header(app, ui, hdr_label, title(p));
-        // Native GT4-style translucent dark slate glass panels for the list & info sidebar.
-        ui.fill(14, 24, 422, 17 * 18 + 9, Color{14, 18, 26, 215});
-        ui.fill(14, 24, 422, 1, Color{180, 192, 210, 95});
-        ui.fill(14, 24 + 17 * 18 + 8, 422, 1, Color{180, 192, 210, 75});
-        ui.fill(440, 24, 186, 17 * 18 + 9, Color{14, 18, 26, 200});
-        ui.fill(440, 24, 186, 1, Color{180, 192, 210, 95});
-        ui.fill(440, 24 + 17 * 18 + 8, 186, 1, Color{180, 192, 210, 75});
         p.rows.render(ui, {20, 28, 410, 17 * 18 + 1});
         float y = 34;
         const auto line = [&](const std::string& t, Color c = colors::kText) {
