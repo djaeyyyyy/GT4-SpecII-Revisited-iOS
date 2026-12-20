@@ -109,6 +109,7 @@ struct Field::Driver {
     u8 enhanced_dnf_retired = 0;       // 1 = AI car DNF'd (ghosted so others don't ram it)
     u8 enhanced_dnf_hidden = 0;        // 1 = towed away after slowing down & out of player view
     s16 enhanced_dnf_timer = 0;        // ticks since DNF
+    u8 enhanced_dnf_hazard = 0;        // 0=none, 1=DNF ahead (<105m), 2=very close (<38m)
 };
 
 struct Field::PrologueDrivers {
@@ -879,6 +880,8 @@ F Field::braking(Driver& d) {
         // Careful Lap 1 / Turn 1: slightly wider braking margin during opening seconds on dense fields.
         const bool lap1_caution = clock_ < (3u * 60u * 30u);
         float wall_brake_mul = lap1_caution ? 0.90f : 1.0f;
+        if (d.enhanced_dnf_hazard == 2) wall_brake_mul *= 0.72f;
+        else if (d.enhanced_dnf_hazard == 1) wall_brake_mul *= 0.88f;
         // Troublesome-Corner Caution: extra braking margin at corners where THIS car previously hit a wall or went off.
         if (d.trouble_count > 0 && lap > 0.0f) {
             u8 max_hits = 0;
@@ -902,7 +905,7 @@ F Field::braking(Driver& d) {
                 if (facing > 0.35f && d.status != 0) wall_brake_mul *= 0.80f;
             }
         }
-        const bool in_battle_ahead = (d.index < near_.size() && near_[d.index].zone[kFront] != 0);
+        const bool in_battle_ahead = (d.index >= 0 && size_t(d.index) < near_.size() && near_[size_t(d.index)].zone[kFront] != 0);
         const float aggr_brake_mul = 0.92f + 0.05f * aggr + (in_battle_ahead ? 0.04f : 0.0f);
         const float kb_host = std::max(0.5f, d.p.brake.host() * aggr_brake_mul * wear_brake_mul * fuel_brake_bonus);
         const LinePoint& first_pt = pts[size_t(bp)];
@@ -1531,7 +1534,9 @@ void Field::proximity() {
                 if (near_[i].follow == int(j)) near_[i].follow = -1;
                 if (near_[j].follow == int(i)) near_[j].follow = -1;
             };
-            if (a.ghost || b.ghost) {
+            if (a.ghost || b.ghost ||
+                (drivers_[i] && drivers_[i]->enhanced_dnf_hidden) ||
+                (drivers_[j] && drivers_[j]->enhanced_dnf_hidden)) {
                 apart();
                 continue;
             }
@@ -1669,7 +1674,8 @@ void Field::traffic(Driver& d) {
                 if (session_->ground().nearest_wall(pos_r, wall_reach, wh)) right_wall = true;
             }
             const bool allow_divebomb = (pace_.tier == AiTier::Aggressive || pace_.tier == AiTier::Pro) && d.enhanced_rejoin_timer == 0;
-            const bool divebomb_block = (d.enhanced_rejoin_timer > 0) || (d.status == 2 && z.zone[kFront] != 0 && !allow_divebomb);
+            const bool divebomb_block = (d.enhanced_rejoin_timer > 0) ||
+                                        (d.enhanced_dnf_hazard == 0 && d.status == 2 && z.zone[kFront] != 0 && !allow_divebomb);
             const bool left_clear = !divebomb_block && !left_wall && L >= 0 && z.zone[kLeft] == 0 && z.zone[kFrontLeft] == 0 && z.zone[kRearLeft] == 0;
             const bool right_clear = !divebomb_block && !right_wall && R >= 0 && z.zone[kRight] == 0 && z.zone[kFrontRight] == 0 && z.zone[kRearRight] == 0;
             const bool want_left = d.next_kind == 1 || (d.next_kind == 0 && d.status != 3);
@@ -2113,6 +2119,9 @@ void Field::decide(Driver& d) {
             if (d.enhanced_brake_ratio > cur_b) d.brake = F(d.enhanced_brake_ratio);
             if (d.enhanced_brake_ratio > 0.1f) d.throttle = F();
         }
+        if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_dnf_hazard == 2) {
+            d.throttle = d.throttle * F(0.55f);
+        }
         if (pace_.ai_mode == AiMode::Enhanced && d.enhanced_rejoin_timer > 0) {
             --d.enhanced_rejoin_timer;
             // Ease back on throttle while re-entering after a spin, wall hit, or off-track excursion.
@@ -2376,8 +2385,6 @@ void Field::incidents_after(Driver& d) {
             const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
             if (roll < 0.12f) {
                 finish(d.car, 1);
-                session_->set_finished(d.car);
-                session_->set_ghost(d.car, true);
                 d.enhanced_dnf_retired = 1;
                 d.enhanced_dnf_timer = 0;
             }
@@ -2440,8 +2447,6 @@ void Field::begin_step(bool near_pass) {
                     const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
                     if (roll < chance) {
                         finish(d.car, 1); // coast down & retire cleanly
-                        session_->set_finished(d.car);
-                        session_->set_ghost(d.car, true);
                         d.enhanced_dnf_retired = 1;
                         d.enhanced_dnf_timer = 0;
                     }
@@ -2449,10 +2454,15 @@ void Field::begin_step(bool near_pass) {
             }
         }
     }
-    // Realistic tow-away for DNF cars: ghost immediately on DNF so nobody hits them, then hide model
-    // once ~4 s have elapsed AND the player car is >120 m away (out of immediate sight).
+    // Realistic non-ghost DNF handling:
+    // 1) Keep DNF cars solid while visible; warn approaching AI cars up to 105 m ahead to steer around / brake early.
+    // 2) Only hide (+ ghost in race_world.cpp) once ~4 s elapsed AND the player car is >120 m away.
     if (pace_.ai_mode == AiMode::Enhanced && pace_.ai_dnf && session_->size() > 0) {
+        const float lap_len = lines_.lap();
         const race::CarState& pst = session_->state(0);
+        for (auto& dp : drivers_) {
+            if (dp) dp->enhanced_dnf_hazard = 0;
+        }
         for (auto& dp : drivers_) {
             if (!dp) continue;
             Driver& d = *dp;
@@ -2464,9 +2474,29 @@ void Field::begin_step(bool near_pass) {
             const float dist2 = dx * dx + dz * dz;
             if (d.enhanced_dnf_timer >= 240 && dist2 > (120.0f * 120.0f)) {
                 d.enhanced_dnf_hidden = 1;
+                continue;
+            }
+            // Alert active AI cars approaching this visible DNF car.
+            if (lap_len > 100.0f) {
+                for (auto& ap : drivers_) {
+                    if (!ap) continue;
+                    Driver& a = *ap;
+                    if (a.car == d.car || a.control != 2 || a.enhanced_dnf_retired) continue;
+                    float ds = session_->state(d.car).course_v - session_->state(a.car).course_v;
+                    if (ds < 0.0f) ds += lap_len;
+                    if (ds > 0.0f && ds < 105.0f) {
+                        const u8 level = (ds < 38.0f) ? 2 : 1;
+                        if (level > a.enhanced_dnf_hazard) a.enhanced_dnf_hazard = level;
+                    }
+                }
             }
         }
     }
+}
+
+bool Field::is_dnf_retired(size_t car) const {
+    if (car >= drivers_.size() || !drivers_[car]) return false;
+    return drivers_[car]->enhanced_dnf_retired != 0;
 }
 
 bool Field::is_dnf_hidden(size_t car) const {
