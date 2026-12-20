@@ -832,17 +832,18 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                 menu::TextStyle st;
                 st.font = f.font;
                 if (const auto it = m.spacing.find(f.font->name); it != m.spacing.end()) st.spacing = it->second;
-                st.scale_x = 0.88f;
-                st.scale_y = 0.92f;
+                st.scale_x = 0.96f;
+                st.scale_y = 1.02f;
                 for (int k = 0; k < 6; ++k) {
                     if (!has_row_icon[k] || row_icon_a[k] <= 0.01f) continue;
                     const float a = row_icon_a[k] * (k == 5 ? s6_ease : 1.0f);
                     const float dx = (k == 5) ? s6_dx : 0.0f;
                     const std::string num = std::to_string(pos_offset + k + 1);
-                    const float box_w = 42.0f, box_h = 26.0f;
-                    const float box_x = row_icon_x[k] - 60.0f + dx;
-                    const float box_y = row_icon_y[k] - 13.0f;
-                    const menu::TextLayout lay = menu::layout_menu_text_in(num, st, box_x, box_y, box_w, box_h, 1);
+                    const float box_w = 44.0f, box_h = 26.0f;
+                    // Right-align cleanly under "pos." with a crisp gap before the car icon bumper.
+                    const float box_x = row_icon_x[k] - 74.0f + dx;
+                    const float box_y = row_icon_y[k] - 11.0f;
+                    const menu::TextLayout lay = menu::layout_menu_text_in(num, st, box_x, box_y, box_w, box_h, 2);
                     const bool is_player = (k == player_vis_slot);
                     SDL_SetTextureColorMod(atlas, is_player ? 255 : 235, is_player ? 196 : 235, is_player ? 54 : 235);
                     SDL_SetTextureAlphaMod(atlas, u8(std::clamp(a, 0.0f, 1.0f) * 255.0f));

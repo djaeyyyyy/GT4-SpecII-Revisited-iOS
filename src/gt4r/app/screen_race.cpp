@@ -5054,7 +5054,10 @@ public:
                 // let the entrance settle for 0.8s, THEN hold the movie frame while scrolling so it never fades to black.
                 if (paged_results) {
                     if (result_rows_up_) result_movie_age_ += float(dt);
-                    const bool entrance_done = result_rows_up_ && result_movie_age_ >= 0.8f;
+                    // Wait until row 6 itself has finished sliding/fading in (or 2.4s fallback after row 1),
+                    // so rows 4-6 NEVER freeze halfway through the entrance animation!
+                    if (result_row6_ready_) result_row6_settle_ += float(dt);
+                    const bool entrance_done = (result_row6_ready_ && result_row6_settle_ >= 0.45f) || (result_rows_up_ && result_movie_age_ >= 2.4f);
                     if (!entrance_done) {
                         result_->advance(float(dt));
                     } else if (result_page_ >= max_offset && result_page_timer_ >= 2.8f) {
@@ -5449,7 +5452,7 @@ public:
                 draw_overlay(ui);
             }
         }
-        result_rows_up_ = false;
+        result_rows_up_ = false; result_row6_ready_ = false;
         if (results_shown()) {
             if (result_ && hud_) {
                 // The rows' car icons (_EXT_CARICON<row + 1>) and the license trophies at their place among the movie's
@@ -5465,6 +5468,7 @@ public:
                                          if (e.name == "BRONZ" && license_page() && prologue_license_) draw_trophy(app, ui, e);
                                          if (e.name.rfind("_EXT_CARICON", 0) == 0) {
                                              if (e.opacity > 0) result_rows_up_ = true;
+                                             if (e.name == "_EXT_CARICON6" && e.opacity >= 0.98f) result_row6_ready_ = true;
                                              int row = std::atoi(e.name.c_str() + 12) - 1;
                                              // (a points page's row: the car whose name it shows)
                                              if (points_phase_ >= 2 && row >= 0 && size_t(row) < ranking_shown_.size()) row = int(ranking_shown_[size_t(row)]);
@@ -7938,7 +7942,7 @@ private:
 
     void open_results(App& app) {
         result_tried_ = true, result_exit_ = false, points_phase_ = 0, ranking_shown_.clear();
-        result_page_ = 0, result_page_timer_ = 0.0f, result_slot6_anim_ = 1.0f, result_movie_age_ = 0.0f;
+        result_page_ = 0, result_page_timer_ = 0.0f, result_slot6_anim_ = 1.0f, result_movie_age_ = 0.0f, result_row6_settle_ = 0.0f, result_row6_ready_ = false;
         trophy_kind_ = -1, inset_shown_ = true;
         entered_name_.clear();
         const bool ahead = results_read_.valid();
@@ -8713,7 +8717,9 @@ private:
     int result_page_ = 0;
     float result_page_timer_ = 0.0f;
     float result_slot6_anim_ = 1.0f;
-    float result_movie_age_ = 0.0f; // the results page's rows were on the picture last frame (its car icons shown)
+    float result_movie_age_ = 0.0f;
+    float result_row6_settle_ = 0.0f;
+    bool result_row6_ready_ = false; // the results page's rows were on the picture last frame (its car icons shown)
     // A passed license test's trophy (race/trophy.mdl in the movie's TropyPanel, 0x3E0FF8).
     std::unique_ptr<render::GpuModel> trophy_;
     int trophy_kind_ = -1;
