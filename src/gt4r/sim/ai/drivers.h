@@ -17,6 +17,7 @@
 #include "gt4r/race/simulation.h"
 #include "gt4r/sim/ai/course_lines.h"
 #include "gt4r/sim/ai/tables.h"
+#include "gt4r/sim/ai/tier.h"
 #include "gt4r/sim/session.h"
 
 #include <array>
@@ -61,6 +62,9 @@ struct Params {
     gt3r::sim::exact::Aids aids;                      // +0x24 .. the driving aids (rules::driver_block)
 };
 
+// Optional AI mode: Original preserves exact PS2 behavior and floating-point ordering.
+enum class AiMode : u8 { Original = 0, Enhanced = 1 };
+
 // The race's own settings for its computer drivers.
 struct Pace {
     // The event's percents per driveline class (RACE row: throttle, braking, arcs' speeds; 0: 100).
@@ -92,6 +96,15 @@ struct Pace {
     bool strip = false;
     // The course's start code's fourth digit (K +0xCBE9, 0x463AE0): not 0, no long look ahead off a standing start.
     u8 start_look = 0;
+    // Enhanced AI options (default Original keeps PS2 parity untouched).
+    AiMode ai_mode = AiMode::Original;
+    float ai_aggression = 0.5f;       // [0..1]: scales braking aggressiveness in Enhanced mode
+    float ai_rubberband_scale = 1.0f; // [0..1]: 0 disables rubber-banding and EE 0.99999988 drift in Enhanced mode
+    bool ai_dnf = false;              // Enhanced mode only: occasional realistic mechanical retirements
+    float ai_dnf_chance_per_lap = 0.008f; // ~0.8% per AI car per lap (~45% chance of >=1 DNF in a 15-car, 5-lap race)
+    // The computer drivers' difficulty tier (tier.h). Exact: the program's drivers, bit for bit. Not part of a race record
+    // (world_record.cpp), so a record of another tier's race does not replay as it was driven: tiers are for offline races.
+    AiTier tier = AiTier::Exact;
 };
 
 // What a driver did, for checks and tools.
@@ -284,6 +297,8 @@ public:
     // passes its configuration's +0xCBDE when that is 1 and no mode is asked.)
     // The driver's kind after it (8: stopped) is the session's to hold the car by (its clutch open).
     void finish(size_t car, int mode, bool player_car = false);
+    bool is_dnf_retired(size_t car) const;
+    bool is_dnf_hidden(size_t car) const;
     // The same with the car's mark of it (F +0x4B2, 0x343D78), as the races' finish (the conductor's virtual 21) and a test's end do;
     // and the computer's cars sent to cruise as a test's player has ended it (0x3F88E8).
     void finish_run(Session& session, size_t car, int mode = 3);
@@ -419,6 +434,7 @@ private:
     void replan(Driver& d);
     gt3r::ee::F corner_speed(const Driver& d, int i);
     gt3r::ee::F ai_grip(const Driver& d, int surface) const;
+    gt3r::ee::F lateral_use(const Driver& d) const; // (tier.h) the lateral share of the tires' grip, 0 .. 1 and above
     void speed_control(Driver& d, gt3r::ee::F target, gt3r::ee::F gain);
     void steer_to(Driver& d, gt3r::ee::F target);
     void bspec_experience(Driver& d, int table, gt3r::ee::F v);
@@ -466,6 +482,7 @@ private:
     Pace pace_;
     std::vector<ValuePtr<Driver>> drivers_; // by car index (null: not driven)
     std::vector<int> ranks_;
+    std::vector<size_t> order_; // pre-allocated scratch buffer for Enhanced rubber_band()
     u64 steps_ = 0;
     std::vector<std::array<bool, 2>> marks_; // per car: on the pit lane, a tire out
     bool first_step_ = true;
