@@ -61,11 +61,11 @@ const TierProfile& profile(AiTier t) {
         // Normal: earlier braking, clear corner margin, progressive yet safe pedals.
         {F(0.90f), F(0.92f), F(0.04f), F(0.025f), F(0.86f), F(10.0f), F(8.0f), F(0.60f), F(5.0f), F(1.4f), false},
         // Hard: balanced pace, firm braking bite, clean exit.
-        {F(0.98f), F(0.97f), F(0.025f), F(0.015f), F(0.92f), F(14.0f), F(7.0f), F(0.65f), F(4.0f), F(2.0f), false},
+        {F(0.96f), F(0.97f), F(0.02f), F(0.015f), F(0.92f), F(14.0f), F(7.0f), F(0.65f), F(4.0f), F(2.0f), false},
         // Aggressive: slightly later brake without overshooting GT4 racing line limits.
-        {F(1.04f), F(1.00f), F(0.04f), F(0.025f), F(0.94f), F(20.0f), F(10.0f), F(0.70f), F(3.5f), F(2.8f), false},
+        {F(1.00f), F(1.00f), F(0.025f), F(0.02f), F(0.94f), F(18.0f), F(9.0f), F(0.70f), F(3.5f), F(2.8f), false},
         // Pro: near the limit, controlled trail into the apex, smallest spread, no rubber band.
-        {F(1.03f), F(1.00f), F(0.01f), F(0.005f), F(0.96f), F(18.0f), F(5.5f), F(0.60f), F(3.0f), F(2.3f), true},
+        {F(1.00f), F(1.00f), F(0.01f), F(0.005f), F(0.96f), F(17.0f), F(5.5f), F(0.60f), F(3.0f), F(2.3f), true},
     };
     const int i = int(t);
     return table[i >= 0 && i < kAiTiers ? i : 0];

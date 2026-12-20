@@ -106,6 +106,9 @@ struct Field::Driver {
     s16 enhanced_defend_timer = 0;     // ticks left holding one-move defense
     u8 enhanced_defend_committed = 0;  // 1 = already made defensive move before corner exit
     s16 enhanced_rejoin_timer = 0;     // ticks remaining in safe post-accident rejoin
+    u8 enhanced_dnf_retired = 0;       // 1 = AI car DNF'd (ghosted so others don't ram it)
+    u8 enhanced_dnf_hidden = 0;        // 1 = towed away after slowing down & out of player view
+    s16 enhanced_dnf_timer = 0;        // ticks since DNF
 };
 
 struct Field::PrologueDrivers {
@@ -899,7 +902,9 @@ F Field::braking(Driver& d) {
                 if (facing > 0.35f && d.status != 0) wall_brake_mul *= 0.80f;
             }
         }
-        const float kb_host = std::max(0.5f, d.p.brake.host() * (0.95f + 0.15f * aggr) * wear_brake_mul * fuel_brake_bonus);
+        const bool in_battle_ahead = (d.index < near_.size() && near_[d.index].zone[kFront] != 0);
+        const float aggr_brake_mul = 0.92f + 0.05f * aggr + (in_battle_ahead ? 0.04f : 0.0f);
+        const float kb_host = std::max(0.5f, d.p.brake.host() * aggr_brake_mul * wear_brake_mul * fuel_brake_bonus);
         const LinePoint& first_pt = pts[size_t(bp)];
         float dist_along = std::hypot(first_pt.x - c.pos.x.host(), first_pt.y - c.pos.y.host());
         float worst_excess = -1.0e9f;
@@ -2369,7 +2374,13 @@ void Field::incidents_after(Driver& d) {
             if (d.enhanced_dnf_rng == 0) d.enhanced_dnf_rng = u32((d.index + 1) * 2654435761u) ^ u32(clock_ + 29u);
             d.enhanced_dnf_rng = d.enhanced_dnf_rng * 1664525u + 1013904223u;
             const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
-            if (roll < 0.12f) finish(d.car, 1);
+            if (roll < 0.12f) {
+                finish(d.car, 1);
+                session_->set_finished(d.car);
+                session_->set_ghost(d.car, true);
+                d.enhanced_dnf_retired = 1;
+                d.enhanced_dnf_timer = 0;
+            }
         }
     }
     if (steps_ > 600 && std::fabs(st.speed) < 5 * kKmh) d.inc.stuck_seconds += kStep;
@@ -2427,11 +2438,40 @@ void Field::begin_step(bool near_pass) {
                     if (d.enhanced_dnf_rng == 0) d.enhanced_dnf_rng = u32((d.index + 1) * 2654435761u) ^ u32(clock_ + 17u);
                     d.enhanced_dnf_rng = d.enhanced_dnf_rng * 1664525u + 1013904223u;
                     const float roll = float(d.enhanced_dnf_rng >> 8) * (1.0f / 16777216.0f);
-                    if (roll < chance) finish(d.car, 1); // coast down & retire cleanly
+                    if (roll < chance) {
+                        finish(d.car, 1); // coast down & retire cleanly
+                        session_->set_finished(d.car);
+                        session_->set_ghost(d.car, true);
+                        d.enhanced_dnf_retired = 1;
+                        d.enhanced_dnf_timer = 0;
+                    }
                 }
             }
         }
     }
+    // Realistic tow-away for DNF cars: ghost immediately on DNF so nobody hits them, then hide model
+    // once ~4 s have elapsed AND the player car is >120 m away (out of immediate sight).
+    if (pace_.ai_mode == AiMode::Enhanced && pace_.ai_dnf && session_->size() > 0) {
+        const race::CarState& pst = session_->state(0);
+        for (auto& dp : drivers_) {
+            if (!dp) continue;
+            Driver& d = *dp;
+            if (!d.enhanced_dnf_retired || d.enhanced_dnf_hidden) continue;
+            if (d.enhanced_dnf_timer < 1000) ++d.enhanced_dnf_timer;
+            const race::CarState& st = session_->state(d.car);
+            const float dx = st.position.x - pst.position.x;
+            const float dz = st.position.z - pst.position.z;
+            const float dist2 = dx * dx + dz * dz;
+            if (d.enhanced_dnf_timer >= 240 && dist2 > (120.0f * 120.0f)) {
+                d.enhanced_dnf_hidden = 1;
+            }
+        }
+    }
+}
+
+bool Field::is_dnf_hidden(size_t car) const {
+    if (car >= drivers_.size() || !drivers_[car]) return false;
+    return drivers_[car]->enhanced_dnf_hidden != 0;
 }
 
 void Field::end_step() {

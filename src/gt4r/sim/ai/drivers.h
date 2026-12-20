@@ -297,6 +297,7 @@ public:
     // passes its configuration's +0xCBDE when that is 1 and no mode is asked.)
     // The driver's kind after it (8: stopped) is the session's to hold the car by (its clutch open).
     void finish(size_t car, int mode, bool player_car = false);
+    bool is_dnf_hidden(size_t car) const;
     // The same with the car's mark of it (F +0x4B2, 0x343D78), as the races' finish (the conductor's virtual 21) and a test's end do;
     // and the computer's cars sent to cruise as a test's player has ended it (0x3F88E8).
     void finish_run(Session& session, size_t car, int mode = 3);
