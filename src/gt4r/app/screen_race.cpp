@@ -5034,7 +5034,7 @@ public:
                     board.touch();
                 };
                 if (paged_results) {
-                    result_page_timer_ += float(dt);
+                    if (result_rows_up_) result_page_timer_ += float(dt);
                     result_slot6_anim_ = std::min(1.0f, result_slot6_anim_ + float(dt) / 0.35f);
                     if (m.vertical() < 0 && result_page_ > 0) goto_result_offset(result_page_ - 1, false);
                     else if (m.vertical() > 0 && result_page_ < max_offset) goto_result_offset(result_page_ + 1, true);
@@ -5050,20 +5050,23 @@ public:
                     }
                     if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
                 }
-                // Prevent result.strb fade-to-black while scrolling through large grids (e.g. 32 cars):
-                // only advance the initial entrance (~2.0 s), then hold the movie frame until the last row finishes.
+                // Wait until result.strb has actually brought the rows onto the screen (result_rows_up_),
+                // let the entrance settle for 0.8s, THEN hold the movie frame while scrolling so it never fades to black.
                 if (paged_results) {
-                    result_movie_age_ += float(dt);
-                    if (result_movie_age_ < 2.0f) {
+                    if (result_rows_up_) result_movie_age_ += float(dt);
+                    const bool entrance_done = result_rows_up_ && result_movie_age_ >= 0.8f;
+                    if (!entrance_done) {
                         result_->advance(float(dt));
-                    } else if (result_page_ >= max_offset && result_page_timer_ >= 3.0f) {
+                    } else if (result_page_ >= max_offset && result_page_timer_ >= 2.8f) {
                         result_->advance(float(dt));
                         if (!online_) result_exit_ = true;
                     }
                     if (result_page_ < max_offset) {
                         result_exit_ = false;
-                        const float step_hold = (result_page_ == 0) ? 2.6f : 1.05f;
-                        if (result_page_timer_ >= step_hold) goto_result_offset(result_page_ + 1, true);
+                        if (entrance_done) {
+                            const float step_hold = (result_page_ == 0) ? 2.2f : 1.05f;
+                            if (result_page_timer_ >= step_hold) goto_result_offset(result_page_ + 1, true);
+                        }
                     }
                 } else {
                     result_->advance(float(dt));
