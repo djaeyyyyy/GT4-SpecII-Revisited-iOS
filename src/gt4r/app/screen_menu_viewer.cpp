@@ -1322,10 +1322,14 @@ private:
         dst->parent = parent;
         dst->members = src->members;
         if (is_root) {
+            // Strip copied Adhoc focus callbacks (TopRoot.ad expects widget.out which the clone lacks).
+            dst->members.erase("onFocusEnter");
+            dst->members.erase("onFocusLeave");
             if (const std::optional<menu::Rect> r = src->data.rect("geometry")) {
                 dst->set_property("y", script::Value::number(r->y + r->h));
             }
             dst->set_property("visible", script::Value::integer(1));
+            dst->set_property("opacity", script::Value::number(0.55));
         } else {
             if (!src->data.text("text").empty()) dst->set_property("text", script::Value::string("Quick Race"));
             if (!src->data.text("value").empty()) dst->set_property("value", script::Value::string("Quick Race"));

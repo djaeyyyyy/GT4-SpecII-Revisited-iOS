@@ -57,9 +57,12 @@ std::string_view control_name(std::string_view key) {
     return key;
 }
 
-constexpr float kScaleStep = 0.1f; // - / +
-constexpr float kDragStart = 6;    // units a press moves before it drags (a tap selects)
-constexpr float kSnap = 5;         // a control's centre this close to the centre line snaps onto it
+constexpr float kScaleStep = 0.1f;      // - / +
+constexpr float kDragStart = 6;         // units a press moves before it drags (a tap selects)
+constexpr float kSnap = 5;              // a control's centre this close to the centre line snaps onto it
+constexpr float kNudgeStep = 2.0f;      // fine directional move step (UI units per tap/repeat)
+constexpr double kRepeatDelay = 0.32;   // hold delay before continuous nudge starts (seconds)
+constexpr double kRepeatRate = 0.055;   // interval between repeated nudges while held (seconds)
 
 float snap_scale(float s) {
     return std::clamp(std::round(s * 20) / 20, TouchPlacement::kMinScale, TouchPlacement::kMaxScale);
@@ -70,8 +73,26 @@ Color alpha(Color c, float a) { return {c.r, c.g, c.b, u8(std::lround(std::clamp
 class TouchEditorScreen : public Screen {
 public:
 
-    void update(App& app, double) override {
+    void update(App& app, double dt) override {
         init(app);
+        if (mode_ == Mode::Tool && is_nudge(tool_) && ptrs_.size() == 1 && !sel_.empty()) {
+            const ToolButton* b = tool_at(ptrs_[0].x, ptrs_[0].y);
+            if (b && b->id == tool_) {
+                const double step_dt = std::clamp(dt, 0.0, 0.1);
+                if (repeat_delay_ > 0.0) {
+                    repeat_delay_ -= step_dt;
+                } else {
+                    repeat_acc_ += step_dt;
+                    while (repeat_acc_ >= kRepeatRate) {
+                        repeat_acc_ -= kRepeatRate;
+                        nudge_selected(tool_);
+                    }
+                }
+            } else {
+                repeat_delay_ = kRepeatDelay;
+                repeat_acc_ = 0.0;
+            }
+        }
         const MenuInput& m = app.menu();
         if (m.pressed(PadButton::Triangle)) return leave(app); // Esc, Android back
         if (m.pressed(PadButton::L1) || m.pressed(PadButton::R1))
@@ -85,6 +106,8 @@ public:
             e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             ptrs_.clear();
             mode_ = Mode::None;
+            repeat_delay_ = 0.0;
+            repeat_acc_ = 0.0;
             snapped_ = false;
             commit(app);
             return;
@@ -122,7 +145,8 @@ public:
     gt3r::TouchLayout touch_layout() const override { return gt3r::TouchLayout::None; } // the controls here are the ones edited
 
 private:
-    enum Button { kDriving, kMenus, kResetLayout, kDone, kSmaller, kBigger, kHide, kResetOne };
+    enum Button { kDriving, kMenus, kResetLayout, kDone, kSmaller, kBigger, kHide, kResetOne, kMore, kLeft, kRight, kUp, kDown };
+    static bool is_nudge(Button id) { return id == kLeft || id == kRight || id == kUp || id == kDown; }
     struct ToolButton {
         UiRect r;
         Button id;
@@ -344,6 +368,11 @@ private:
         if (const ToolButton* b = tool_at(pe.x, pe.y)) {
             mode_ = Mode::Tool;
             tool_ = b->id;
+            if (is_nudge(tool_) && !sel_.empty()) {
+                nudge_selected(tool_);
+                repeat_delay_ = kRepeatDelay;
+                repeat_acc_ = 0.0;
+            }
             return;
         }
         if (panel_shown_ && panel_.contains(pe.x, pe.y)) { // the toolbar's background moves it (never the control under it)
@@ -450,7 +479,11 @@ private:
         snapped_ = false;
         switch (mode) {
         case Mode::Tool:
-            if (const ToolButton* b = tool_at(x, y); b && b->id == tool_) press_tool(app, tool_);
+            repeat_delay_ = 0.0;
+            repeat_acc_ = 0.0;
+            if (!is_nudge(tool_)) {
+                if (const ToolButton* b = tool_at(x, y); b && b->id == tool_) press_tool(app, tool_);
+            }
             break;
         case Mode::Press:
             if (pressed_key_.empty()) sel_.clear(); // a tap on nothing: deselect
@@ -501,7 +534,41 @@ private:
                 edit(TouchPlacement{});
             }
             break;
+        case kMore:
+            more_open_ = !more_open_;
+            break;
+        case kLeft:
+        case kRight:
+        case kUp:
+        case kDown:
+            nudge_selected(id);
+            break;
         }
+    }
+
+    void nudge_selected(Button id) {
+        if (sel_.empty()) return;
+        float nx = 0.0f, ny = 0.0f;
+        if (id == kLeft) nx = -kNudgeStep;
+        else if (id == kRight) nx = kNudgeStep;
+        else if (id == kUp) ny = -kNudgeStep;
+        else if (id == kDown) ny = kNudgeStep;
+        if (nx == 0.0f && ny == 0.0f) return;
+
+        const TouchRect sc = ctl_.screen();
+        if (sel_ == kRearZoneKey && rz_on_) {
+            rz_x_ += nx / std::max(sc.w, 1.0f);
+            rz_y_ += ny / std::max(sc.h, 1.0f);
+            clamp_rear_zone();
+            rz_dirty_ = true;
+            return;
+        }
+        const TouchRect b = ctl_.group_bounds(sel_);
+        if (b.w <= 0 || b.h <= 0) return;
+        const float cx = b.x + b.w * 0.5f + nx;
+        const float cy = b.y + b.h * 0.5f + ny;
+        const TouchPlacement pl = ctl_.placement_at(sel_, cx, cy);
+        if (pl != cfg_.placement(sel_)) edit(pl);
     }
 
     // --- drawing (UI units; everything shifted by dx, dy) -------------------------------------
@@ -590,8 +657,9 @@ private:
     // of all), so every control can still be grabbed. Once dragged by its background it
     // stays where it was put. Hidden while a control is being dragged or pinched.
     void layout_panel() {
-        constexpr float kW = 344, kRow = 32, kPad = 6, kGap = 4;
-        constexpr float kH = 2 * kRow + 3 * kPad;
+        constexpr float kW = 376, kRow = 32, kPad = 6, kGap = 4;
+        const bool show_row3 = more_open_ && !sel_.empty();
+        const float kH = (show_row3 ? 3 : 2) * kRow + (show_row3 ? 4 : 3) * kPad;
         constexpr float kEdge = 6, kClear = 4, kStep = 4;
         panel_shown_ = mode_ != Mode::Move && mode_ != Mode::Pinch && mode_ != Mode::ResizeRear;
         if (panel_moved_) {
@@ -641,12 +709,21 @@ private:
         add(rx, 56, kDone, "Done", false, true);
         add(rx, 90, kResetLayout, "Reset layout", false, true);
         if (sel_.empty()) return;
+        // Row 2: yellow control name on the left; - 100% +, Hide, Reset, More shifted neatly left.
         y += kRow + kPad, rx = panel_.right() - kPad;
-        add(rx, 50, kResetOne, "Reset", false, true);
-        add(rx, 50, kHide, sel_ == kRearZoneKey ? rear_mode_label() : (cfg_.hidden(sel_) ? "Show" : "Hide"), false, true);
-        add(rx, 30, kBigger, "+", false, true);
+        add(rx, 42, kMore, more_open_ ? "Less" : "More", more_open_, true);
+        add(rx, 46, kResetOne, "Reset", false, true);
+        add(rx, 44, kHide, sel_ == kRearZoneKey ? rear_mode_label() : (cfg_.hidden(sel_) ? "Show" : "Hide"), false, true);
+        add(rx, 26, kBigger, "+", false, true);
         rx -= 42 + kGap; // the size between - and +
-        add(rx, 30, kSmaller, "-", false, true);
+        add(rx, 26, kSmaller, "-", false, true);
+        if (!show_row3) return;
+        // Row 3 (collapsible): precision directional nudge controls (<, >, ^, v).
+        y += kRow + kPad, rx = panel_.right() - kPad;
+        add(rx, 40, kDown, "v", false, true);
+        add(rx, 40, kUp, "^", false, true);
+        add(rx, 40, kRight, ">", false, true);
+        add(rx, 40, kLeft, "<", false, true);
     }
 
     void draw_panel(Ui& ui, float dx, float dy) {
@@ -678,13 +755,17 @@ private:
                               colors::kDim);
             return;
         }
-        ui.text(p.x + 10, ty, Ui::clip(control_name(sel_), 92), colors::kAccent);
+        ui.text(p.x + 10, ty, Ui::clip(control_name(sel_), 104), colors::kAccent);
         float x0 = 0, x1 = 0; // the size goes between - and +
         for (const ToolButton& b : tools_) {
             if (b.id == kSmaller) x0 = b.r.right();
             if (b.id == kBigger) x1 = b.r.x;
         }
         ui.text_center_in(x0 + dx, x1 - x0, ty, (sel_ == kRearZoneKey && rz_on_) ? rear_zone_size_label() : pct(cfg_.placement(sel_).scale), colors::kText);
+        if (more_open_) {
+            const float row3 = row2 + 32 + 6, ty3 = std::floor(row3 + (32 - Ui::kChar) / 2.0f);
+            ui.text(p.x + 10, ty3, "Fine move (hold: fast)", colors::kDim);
+        }
     }
 
     TouchConfig cfg_;   // the layout being edited (mode etc. as saved)
@@ -708,6 +789,9 @@ private:
     UiRect panel_;
     bool panel_shown_ = true;
     bool panel_moved_ = false; // dragged by its background: no longer placed automatically
+    bool more_open_ = false;   // Row 3 directional nudge toolbar expanded
+    double repeat_delay_ = 0.0;
+    double repeat_acc_ = 0.0;
 };
 
 } // namespace
