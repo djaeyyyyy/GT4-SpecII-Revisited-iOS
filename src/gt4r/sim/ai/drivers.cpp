@@ -2454,41 +2454,59 @@ void Field::begin_step(bool near_pass) {
             }
         }
     }
-    // Realistic non-ghost DNF handling:
-    // 1) Keep DNF cars solid while visible; warn approaching AI cars up to 105 m ahead to steer around / brake early.
-    // 2) Only hide (+ ghost in race_world.cpp) once ~4 s elapsed AND the player car is >120 m away.
-    if (pace_.ai_mode == AiMode::Enhanced && pace_.ai_dnf && session_->size() > 0) {
+    // Realistic non-ghost DNF & slow-car (blown tire / out of fuel) hazard handling:
+    // 1) Any DNF car or severely slow car (crawling <16 m/s on track outside pits, AI or Player)
+    //    warns approaching AI cars up to 105 m ahead to brake early and steer around cleanly.
+    // 2) Give DNF cars a generous grace period (6 s at 60 Hz) AND wait until >120 m from player
+    //    before hiding/despawning so no car ever pops out in the player's view.
+    if (pace_.ai_mode == AiMode::Enhanced && session_->size() > 0) {
         const float lap_len = lines_.lap();
         const race::CarState& pst = session_->state(0);
+        const bool race_started = clock_ > (5u * 60u);
         for (auto& dp : drivers_) {
             if (dp) dp->enhanced_dnf_hazard = 0;
+        }
+        auto alert_behind = [&](size_t hazard_car) {
+            if (lap_len <= 100.0f) return;
+            const float hv = session_->state(hazard_car).course_v;
+            for (auto& ap : drivers_) {
+                if (!ap) continue;
+                Driver& a = *ap;
+                if (a.car == hazard_car || a.control != 2 || a.enhanced_dnf_retired) continue;
+                float ds = hv - session_->state(a.car).course_v;
+                if (ds < 0.0f) ds += lap_len;
+                if (ds > 0.0f && ds < 105.0f) {
+                    const u8 level = (ds < 38.0f) ? 2 : 1;
+                    if (level > a.enhanced_dnf_hazard) a.enhanced_dnf_hazard = level;
+                }
+            }
+        };
+        // Also treat player car (index 0) as a hazard if stopped/crawling on track after start.
+        if (race_started && std::fabs(pst.speed) < 16.0f && !session_->finished(0)) {
+            alert_behind(0);
         }
         for (auto& dp : drivers_) {
             if (!dp) continue;
             Driver& d = *dp;
-            if (!d.enhanced_dnf_retired || d.enhanced_dnf_hidden) continue;
-            if (d.enhanced_dnf_timer < 1000) ++d.enhanced_dnf_timer;
+            if (d.enhanced_dnf_hidden) continue;
             const race::CarState& st = session_->state(d.car);
-            const float dx = st.position.x - pst.position.x;
-            const float dz = st.position.z - pst.position.z;
-            const float dist2 = dx * dx + dz * dz;
-            if (d.enhanced_dnf_timer >= 240 && dist2 > (120.0f * 120.0f)) {
-                d.enhanced_dnf_hidden = 1;
-                continue;
-            }
-            // Alert active AI cars approaching this visible DNF car.
-            if (lap_len > 100.0f) {
-                for (auto& ap : drivers_) {
-                    if (!ap) continue;
-                    Driver& a = *ap;
-                    if (a.car == d.car || a.control != 2 || a.enhanced_dnf_retired) continue;
-                    float ds = session_->state(d.car).course_v - session_->state(a.car).course_v;
-                    if (ds < 0.0f) ds += lap_len;
-                    if (ds > 0.0f && ds < 105.0f) {
-                        const u8 level = (ds < 38.0f) ? 2 : 1;
-                        if (level > a.enhanced_dnf_hazard) a.enhanced_dnf_hazard = level;
-                    }
+            const bool is_slow_on_track = race_started && d.control == 2 && d.kind == 0 && d.pit == 0 &&
+                                          d.line != CourseLines::kPitLane && !session_->finished(d.car) &&
+                                          std::fabs(st.speed) < 16.0f;
+            if (d.enhanced_dnf_retired) {
+                if (d.enhanced_dnf_timer < 2000) ++d.enhanced_dnf_timer;
+                const float dx = st.position.x - pst.position.x;
+                const float dz = st.position.z - pst.position.z;
+                const float dist2 = dx * dx + dz * dz;
+                if (d.enhanced_dnf_timer >= 360 && dist2 > (120.0f * 120.0f)) {
+                    d.enhanced_dnf_hidden = 1;
+                    continue;
                 }
+                alert_behind(d.car);
+            } else if (is_slow_on_track) {
+                // Limp toward pit stop if near the end of the lap instead of stalling on the racing line.
+                if (lap_len > 200.0f && d.s > lap_len * 0.55f) d.pit = 1;
+                alert_behind(d.car);
             }
         }
     }
