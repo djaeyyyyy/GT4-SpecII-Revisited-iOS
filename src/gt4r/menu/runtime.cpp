@@ -778,6 +778,25 @@ void Runtime::run(const Value& callee, std::vector<Value> args, std::string what
 
 void Runtime::run_chain(std::vector<std::shared_ptr<LiveWidget>> chain, size_t at, std::string name, std::vector<Value> args, std::function<void(bool)> done) {
     for (; at < chain.size(); ++at) {
+        // Native Quick Race entry injected inside arcade TopRoot's scrolling carousel.
+        // Intercept before member lookup so Adhoc TopRoot.ad callbacks never fire on the clone.
+        if (project_name_ == "arcade" && chain[at]->name == "QuickRace" && current_page() && current_page()->name == "TopRoot") {
+            if (name == "onActivate") {
+                quick_race_asked_ = true;
+                if (done) done(true);
+                return;
+            }
+            if (name == "onFocusEnter") {
+                chain[at]->set_property("opacity", Value::number(1.0));
+                if (done) done(true);
+                return;
+            }
+            if (name == "onFocusLeave") {
+                chain[at]->set_property("opacity", Value::number(0.55));
+                if (done) done(true);
+                return;
+            }
+        }
         const auto it = chain[at]->members.find(name);
         if (it == chain[at]->members.end() || it->second->value.kind != Kind::Function) continue;
         const Value callee = it->second->value;
@@ -785,12 +804,6 @@ void Runtime::run_chain(std::vector<std::shared_ptr<LiveWidget>> chain, size_t a
         // The title's Save Game is the saved games' page (no_card.h).
         if (!config_.console_card && name == "onActivate" && project_name_ == "arcade" && chain[at]->name == "Save" && current_page() && current_page()->name == "TopRoot") {
             saves_asked_ = true;
-            if (done) done(true);
-            return;
-        }
-        // Native Quick Race entry injected inside arcade TopRoot's scrolling carousel.
-        if (name == "onActivate" && project_name_ == "arcade" && chain[at]->name == "QuickRace" && current_page() && current_page()->name == "TopRoot") {
-            quick_race_asked_ = true;
             if (done) done(true);
             return;
         }
@@ -1080,6 +1093,21 @@ Value Runtime::call_now(LiveWidget& w, const std::string& name, std::vector<Valu
 }
 
 Value Runtime::bubble_now(LiveWidget& from, const std::string& name, std::vector<Value> args) {
+    // Handle QuickRace focus/activate directly without calling copied TopRoot.ad handlers.
+    if (project_name_ == "arcade" && from.name == "QuickRace" && current_page() && current_page()->name == "TopRoot") {
+        if (name == "onFocusEnter") {
+            from.set_property("opacity", Value::number(1.0));
+            return Value::integer(1);
+        }
+        if (name == "onFocusLeave") {
+            from.set_property("opacity", Value::number(0.55));
+            return Value::integer(1);
+        }
+        if (name == "onActivate") {
+            quick_race_asked_ = true;
+            return Value::integer(1);
+        }
+    }
     for (LiveWidget* w = &from; w; w = w->parent_widget()) {
         const Value r = call_now(*w, name, args);
         if (r.is_number() && r.as_float() != 0) return r;
