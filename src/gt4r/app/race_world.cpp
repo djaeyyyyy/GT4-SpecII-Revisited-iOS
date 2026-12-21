@@ -621,6 +621,8 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
     LOG_INFO("Drive: %zu lamps, %zu billboards, sun %s", m.lamps.count(), m.billboards.count(), m.sun.params().enabled ? "on" : "off");
 }
 
+bool RaceWorld::is_dnf_retired(size_t car) const { return field_ && field_->is_dnf_retired(car); }
+
 RaceWorld::~RaceWorld() {
     release_gap_pictures();
     if (impl_) {
