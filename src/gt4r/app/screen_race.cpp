@@ -5486,7 +5486,18 @@ public:
                                  (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ : 0,
                                  (!license_page() && points_phase_ == 0 && rows.size() > 6) ?
                                      ((race_->board().player_row() >= result_page_ && race_->board().player_row() < result_page_ + 6) ? (race_->board().player_row() - result_page_) : -1) : -1,
-                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_slot6_anim_ : 1.0f);
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_slot6_anim_ : 1.0f,
+                                 [&]() -> u8 {
+                                     if (license_page() || points_phase_ != 0) return 0;
+                                     u8 mask = 0;
+                                     const int base = rows.size() > 6 ? result_page_ : 0;
+                                     for (int k = 0; k < 6; ++k) {
+                                         const size_t idx = size_t(base + k);
+                                         if (idx < rows.size() && rows[idx].car >= 0 && race_->world().is_dnf_retired(size_t(rows[idx].car)))
+                                             mask |= u8(1u << k);
+                                     }
+                                     return mask;
+                                 }());
             }
             // The plain page only where the disc has no results movie: the frame the car finishes in, its movie is not open
             // yet (the next update opens it), and nothing is drawn in its place.
@@ -5513,11 +5524,12 @@ public:
                 if (e.name == "sector" && !monitor_map_) {
                     const size_t row = size_t(std::clamp(int(std::lround((e.y - 200) / 32)), 0, 5));
                     const int n = race_->sections();
-                    if (row < race_->flow().order().size() && n > 0)
+                    const size_t ord_row = size_t(monitor_scroll_) + row;
+                    if (ord_row < race_->flow().order().size() && n > 0)
                         for (const race::StrobeMovie::External& x : monitor_movie_->externals)
                             if (x.name == "sector") {
                                 using gt3r::ee::F;
-                                const size_t car = race_->flow().order()[row];
+                                const size_t car = race_->flow().order()[ord_row];
                                 const float x0 = e.x + x.x0 * e.scale, y0 = e.y + x.y0 * e.scale, y1 = e.y + x.y1 * e.scale;
                                 const F w = F(x.x1 * e.scale) - F(x.x0 * e.scale), nf = gt3r::ee::int_to_f(n), step = w / nf;
                                 const int now = race_->car_section(car);
@@ -5534,7 +5546,13 @@ public:
                 }
                 if (e.name == "chip") {
                     const size_t row = size_t(std::clamp(int(std::lround((e.y - 189) / 32)), 0, 5));
-                    if (row < race_->flow().order().size()) hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(race_->flow().order()[row]));
+                    const size_t ord_row = size_t(monitor_scroll_) + row;
+                    if (ord_row < race_->flow().order().size()) {
+                        const size_t car = race_->flow().order()[ord_row];
+                        hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(car));
+                        const bool is_dnf = race_->world().is_dnf_retired(car);
+                        hud_->draw_position_tag(e.x - 28.0f, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity);
+                    }
                 }
                 if (e.name == "TIRE_PANEL") { // (the pit panel's cover, its 80 frames: the external "tire", the diagram and the gauge on it)
                     for (const race::StrobeMovie::External& x : monitor_movie_->externals)
@@ -5772,9 +5790,18 @@ private:
         }
         fill_pace(m);
         const std::vector<size_t>& order = f.order();
+        // Native 1-row-at-a-time sliding window (P1..P32) tracking the focused car.
+        int me_idx = 0;
+        for (size_t i = 0; i < order.size(); ++i)
+            if (order[i] == me) { me_idx = int(i); break; }
+        const int max_scroll = std::max(0, int(order.size()) - 6);
+        if (me_idx < monitor_scroll_) monitor_scroll_ = me_idx;
+        else if (me_idx > monitor_scroll_ + 5) monitor_scroll_ = me_idx - 5;
+        monitor_scroll_ = std::clamp(monitor_scroll_, 0, max_scroll);
         for (int r = 1; r <= 6; ++r) {
             const std::string bar = "BAR" + std::to_string(r);
-            const bool has = size_t(r - 1) < order.size();
+            const size_t ord_idx = size_t(monitor_scroll_ + r - 1);
+            const bool has = ord_idx < order.size();
             show(bar, true); // (a row without a car stays, blank: the original's one-car Practice)
             if (!has) {
                 for (const char* part : {".NAME", ".TIME", ".DIFF"}) text(bar + part, "");
@@ -5782,8 +5809,9 @@ private:
                 m.call(bar, "gotoAndStop", {V::number(1)});
                 continue;
             }
-            show(bar + ".GRID", true);
-            const size_t car = order[size_t(r - 1)];
+            // Hide legacy A-F grid sprite on left list (replaced by crisp 1..32 italic position numbers).
+            show(bar + ".GRID", false);
+            const size_t car = order[ord_idx];
             text(bar + ".NAME", race_->car_short_name(car));
             const s64 last = f.car(car).last_lap_ms;
             const s64 best = f.car(car).best_lap_ms;
@@ -5791,7 +5819,7 @@ private:
             // while BARn.BEST shows the car's best lap time (0x3DAD04: 0x35E3F0).
             text(bar + ".TIME", last > 0 ? race::format_lap_time(last) : "--'--.---");
             const s64 gap = race_->gap_ms(car);
-            text(bar + ".DIFF", r == 1 || gap < 0 ? "" : race::format_lap_time(gap));
+            text(bar + ".DIFF", ord_idx == 0 || gap < 0 ? "" : race::format_lap_time(gap));
             m.call(bar + ".GRID", "gotoAndStop", {V::number(letter(car))});
             m.call(bar, "gotoAndStop", {V::number(car == me ? 2 : 1)}); // (the followed car's row lit: 0x3DAF60, the monitor's +0x64)
             // L, P, Best (0x3DA7C8; under the map's panel, seen with Show Map): the lap (0x343B50: the crossings, at least 1, one less once
@@ -5869,7 +5897,8 @@ private:
             const std::string pos = std::string("CARPOS_") + char('A' + k); // (the strip's k-th place; its letter the car's)
             m.set(pos, "_x", V::number(x));
             m.set(pos, "_visible", V::boolean(true));
-            m.call(pos + ".GRID", "gotoAndStop", {V::number(car == me ? 2 * g + 2 : 2 * g + 1)});
+            (void)g;
+            m.set(pos + ".GRID", "_visible", V::boolean(false)); // hide A-F letters on bottom gap strip
             // The pace-up mark (0x3DC2AC): the car gaining on the one ahead of it (0x3FA508).
             m.set(pos + ".PACEUP_MARK", "_visible", V::boolean(k > 0 && race_->pace_up(car, order[k - 1])));
             if (k > 0) {
@@ -8659,6 +8688,7 @@ private:
     bool pit_open_ = false, pit_touched_ = false;
     std::array<gt3r::UiRect, 5> pit_btn_rects_{};
     std::unique_ptr<race::StrobePlayer> monitor_; // B-spec's Race Monitor, while it is up
+    int monitor_scroll_ = 0;                      // B-spec Race Monitor 1-row sliding window start (0..N-6)
     int monitor_speed_ = 1;                       // its view speed (the monitor's +0x74): the race's steps a frame while it is up
     bool monitor_map_ = true;                     // the course map shown (the monitor's +0x70: MAP_PANEL), else the rows' L / P / Best
     std::vector<s64> monitor_lap_, monitor_best_; // each car's lap and best as the rows last saw them (+0xE8, +0x100 by car)

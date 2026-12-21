@@ -537,7 +537,7 @@ bool RaceHud::event_line_at(const HudState& s, float& x, float& y) const {
 
 void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals,
                          const std::function<void(std::span<const MovieExternal>)>& on_externals, int pos_offset,
-                         int player_vis_slot, float slot6_slide) {
+                         int player_vis_slot, float slot6_slide, u8 dnf_mask) {
     Impl& m = *impl_;
     // A colour of the movie (0xAABBGGRR) through a draw's colour change. A shape without a picture is drawn in its
     // colour as the GS takes a vertex colour (RGB 0xFF full, alpha 0x80 opaque: the Race Monitor's lit row
@@ -823,7 +823,7 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             }
         }
     }
-    if (pos_offset > 0) {
+    if (pos_offset > 0 || dnf_mask != 0) {
         const auto f = m.font("hb_24", 100, 0);
         if (f.font) {
             SDL_Texture*& atlas = m.atlases[{f.font, f.variant}];
@@ -834,23 +834,25 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                 menu::TextStyle st;
                 st.font = f.font;
                 if (const auto it = m.spacing.find(f.font->name); it != m.spacing.end()) st.spacing = it->second;
-                st.scale_x = 1.04f;
-                st.scale_y = 1.12f;
                 for (int k = 0; k < 6; ++k) {
+                    const bool is_dnf = (dnf_mask & (1u << k)) != 0;
+                    if (pos_offset <= 0 && !is_dnf) continue;
                     if (!has_row_icon[k] || row_icon_a[k] <= 0.01f) continue;
                     const float a = row_icon_a[k] * (k == 5 ? s6_ease : 1.0f);
                     const float dx = (k == 5) ? s6_dx : 0.0f;
-                    const std::string num = std::to_string(pos_offset + k + 1);
-                    const float box_w = 42.0f, box_h = 28.0f;
+                    const std::string label = is_dnf ? std::string("DNF") : std::to_string(pos_offset + k + 1);
+                    st.scale_x = is_dnf ? 0.72f : 1.04f;
+                    st.scale_y = is_dnf ? 0.88f : 1.12f;
+                    const float box_w = 46.0f, box_h = 28.0f;
                     // Right-align cleanly under "pos." with a crisp breathing gap before the left bumper of the car icon.
-                    const float box_x = row_icon_x[k] - 88.0f + dx;
+                    const float box_x = row_icon_x[k] - 92.0f + dx;
                     const float box_y = row_icon_y[k] - 13.0f;
-                    const menu::TextLayout lay = menu::layout_menu_text_in(num, st, box_x, box_y, box_w, box_h, 2);
+                    const menu::TextLayout lay = menu::layout_menu_text_in(label, st, box_x, box_y, box_w, box_h, 2);
                     const bool is_player = (k == player_vis_slot);
                     const SDL_FColor col{
-                        is_player ? 1.0f : 0.94f,
-                        is_player ? 0.77f : 0.94f,
-                        is_player ? 0.21f : 0.94f,
+                        is_dnf ? 0.96f : (is_player ? 1.0f : 0.94f),
+                        is_dnf ? 0.22f : (is_player ? 0.77f : 0.94f),
+                        is_dnf ? 0.22f : (is_player ? 0.21f : 0.94f),
                         std::clamp(a, 0.0f, 1.0f)
                     };
                     SDL_SetTextureColorMod(atlas, 255, 255, 255);
@@ -1142,12 +1144,78 @@ void RaceHud::draw_map_box(float cx, float cy, float size, std::span<const Lette
     SDL_SetTextureAlphaMod(m.map_texture, 255);
     const SDL_FRect dst = to_ui(at);
     SDL_RenderTexture(m.r, m.map_texture, nullptr, &dst); // (at its place: the cars are placed on it)
-    // The letters in the race's italic face (❓ the program places the movie's CARPOS_ letters).
-    const auto f = m.font("hn_20R", 100, 1);
-    for (size_t i = 0; i < cars.size(); ++i) {
-        float mx, my;
-        m.map.map(cars[i].x, cars[i].z, mx, my);
-        m.draw_text(f, at.x + mx * k, at.y + my * k, kCentered | kMiddleOfLine, i == lit ? 0x800080FFu : 0x80FFFFFFu, 1, std::string(1, cars[i].letter));
+    // Clean circular dots on the B-Spec circuit map: blue for opponents, red on top for the selected car.
+    auto draw_dot = [&](float cx_p, float cy_p, float r_px, u8 rr, u8 gg, u8 bb) {
+        const SDL_FPoint c = to_ui(cx_p, cy_p);
+        const float rr_ui = r_px * std::max(m.scale_x, 0.5f);
+        constexpr int kSeg = 10;
+        SDL_Vertex v[kSeg * 3];
+        const SDL_FColor col{float(rr) / 255.0f, float(gg) / 255.0f, float(bb) / 255.0f, 1.0f};
+        for (int s = 0; s < kSeg; ++s) {
+            const float a0 = float(s) * (6.2831853f / float(kSeg));
+            const float a1 = float(s + 1) * (6.2831853f / float(kSeg));
+            v[s * 3 + 0] = {c, col, {0, 0}};
+            v[s * 3 + 1] = {{c.x + std::cos(a0) * rr_ui, c.y + std::sin(a0) * rr_ui}, col, {0, 0}};
+            v[s * 3 + 2] = {{c.x + std::cos(a1) * rr_ui, c.y + std::sin(a1) * rr_ui}, col, {0, 0}};
+        }
+        SDL_RenderGeometry(m.r, nullptr, v, kSeg * 3, nullptr, 0);
+    };
+    for (size_t pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < cars.size(); ++i) {
+            const bool is_lit = (i == lit);
+            if ((pass == 0) == is_lit) continue;
+            float mx, my;
+            m.map.map(cars[i].x, cars[i].z, mx, my);
+            const float px = at.x + mx * k, py = at.y + my * k;
+            if (is_lit) {
+                draw_dot(px, py, 4.6f, 255, 255, 255); // subtle halo
+                draw_dot(px, py, 3.6f, 255, 48, 48);   // red: selected car
+            } else {
+                draw_dot(px, py, 2.7f, 45, 145, 255);  // blue: other cars
+            }
+        }
+    }
+}
+
+void RaceHud::draw_position_tag(float cx, float cy, const std::string& label, bool is_red, bool is_player, float alpha) {
+    Impl& m = *impl_;
+    const auto f = m.font("hb_24", 100, 0);
+    if (!f.font) return;
+    SDL_Texture*& atlas = m.atlases[{f.font, f.variant}];
+    if (!atlas) atlas = m.make_texture(menu::shown_atlas(*f.font, f.variant));
+    if (!atlas) return;
+    float aw = 1.0f, ah = 1.0f;
+    SDL_GetTextureSize(atlas, &aw, &ah);
+    menu::TextStyle st;
+    st.font = f.font;
+    if (const auto it = m.spacing.find(f.font->name); it != m.spacing.end()) st.spacing = it->second;
+    const bool is_dnf = is_red;
+    st.scale_x = is_dnf ? 0.66f : 0.90f;
+    st.scale_y = is_dnf ? 0.80f : 0.96f;
+    const float box_w = 34.0f, box_h = 24.0f;
+    const menu::TextLayout lay = menu::layout_menu_text_in(label, st, cx - box_w * 0.5f, cy - box_h * 0.5f, box_w, box_h, 2);
+    const SDL_FColor col{
+        is_red ? 0.96f : (is_player ? 1.0f : 0.94f),
+        is_red ? 0.22f : (is_player ? 0.77f : 0.94f),
+        is_red ? 0.22f : (is_player ? 0.21f : 0.94f),
+        std::clamp(alpha, 0.0f, 1.0f)
+    };
+    SDL_SetTextureColorMod(atlas, 255, 255, 255);
+    SDL_SetTextureAlphaMod(atlas, 255);
+    for (const menu::PlacedGlyph& g : lay.glyphs) {
+        if (!g.sw || !g.sh || !g.font) continue;
+        const float u0 = float(g.sx) / aw, v0 = float(g.sy) / ah;
+        const float u1 = float(g.sx + g.sw) / aw, v1 = float(g.sy + g.sh) / ah;
+        const float shear = g.h * 0.22f;
+        const SDL_FPoint p0 = to_ui(g.x + shear, g.y);
+        const SDL_FPoint p1 = to_ui(g.x + g.w + shear, g.y);
+        const SDL_FPoint p2 = to_ui(g.x + g.w - shear * 0.35f, g.y + g.h);
+        const SDL_FPoint p3 = to_ui(g.x - shear * 0.35f, g.y + g.h);
+        const SDL_Vertex verts[6] = {
+            {p0, col, {u0, v0}}, {p1, col, {u1, v0}}, {p2, col, {u1, v1}},
+            {p0, col, {u0, v0}}, {p2, col, {u1, v1}}, {p3, col, {u0, v1}},
+        };
+        SDL_RenderGeometry(m.r, atlas, verts, 6, nullptr, 0);
     }
 }
 
