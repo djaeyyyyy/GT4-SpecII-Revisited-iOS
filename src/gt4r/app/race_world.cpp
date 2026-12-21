@@ -195,6 +195,9 @@ struct RaceWorld::Impl {
         gt3r::race::SceneryFade fade; // the scenery models it draws (GT4's list, models coming and going dithered: docs/formats/course.md "Visibility lists")
         gt3r::race::SceneryFade env_fade; // the cars' reflection picture's, the same way (docs/formats/course.md "Visibility lists")
         std::unique_ptr<render::View3D> view, mirror;
+        SDL_GPUTexture* mirror_gpu = nullptr;
+        SDL_Texture* mirror_tex = nullptr;
+        int mirror_w = 0, mirror_h = 0;
         bool env_ready = false;
         int frame = 0;
     };
@@ -618,7 +621,15 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
     LOG_INFO("Drive: %zu lamps, %zu billboards, sun %s", m.lamps.count(), m.billboards.count(), m.sun.params().enabled ? "on" : "off");
 }
 
-RaceWorld::~RaceWorld() { release_gap_pictures(); }
+RaceWorld::~RaceWorld() {
+    release_gap_pictures();
+    if (impl_) {
+        for (Impl::ViewState& v : impl_->views) {
+            if (v.mirror_tex) SDL_DestroyTexture(v.mirror_tex), v.mirror_tex = nullptr;
+            if (v.mirror_gpu && app_.gpu()) SDL_ReleaseGPUTexture(app_.gpu()->device(), v.mirror_gpu), v.mirror_gpu = nullptr;
+        }
+    }
+}
 
 // The cars move by the simulation; the stand-in serves when it cannot be set up for this disc,
 // course or car (and when asked for).
@@ -2946,14 +2957,19 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
     if (!app_.gpu() || rect.w <= 0 || rect.h <= 0) return;
     Impl::ViewState& v = m.views[half <= 0 ? 0 : 1];
     if (!v.mirror) v.mirror = std::make_unique<render::View3D>(*app_.gpu());
-    const float kDepth = half >= 0 ? 60 : 120;
+    const std::string mq = app_.config().get("video", "mirror_quality").value_or("original");
+    const int mirror_mode = (mq == "full") ? 2 : (mq == "resolution") ? 1 : 0; // 0 Original, 1 Resolution, 2 Full
+    const bool mirror_hi = mirror_mode >= 1;
+    const bool mirror_fx = mirror_mode >= 2;
+    const float kDepth = mirror_hi ? (half >= 0 ? 120.0f : 240.0f) : (half >= 0 ? 60.0f : 120.0f);
     const float t = std::tan(pose.fovy() * 0.5f) / zoom;
     // Every car at level 2 (0x341E50 gives it to the cars' pass; Prologue's 0x380638). The size factor is recomputed for the
     // mirror's projection (0x456918: one unit's height at depth 1 in its `lines` x 10 / 7; 121.38 in the one view's): the drivers go by it.
     race::CarVisual::LodView lod_view;
     lod_view.forward = RVec{pose.view.at(2, 0), pose.view.at(2, 1), pose.view.at(2, 2)}; // (looking back)
     lod_view.k = (lines * 0.5f) * (10.0f / 7.0f) / std::max(t, 1e-3f);
-    lod_view.forced = 2;
+    lod_view.forced = mirror_hi ? 0 : 2;
+    if (mirror_hi) lod_view.k *= 2.0f;
     if (all_nearest()) lod_view.k *= 1.0e4f, lod_view.nearest = true; // ([video] car_detail = full: their nearest level)
     m.mirror_items.clear();
     course_->add_items(m.mirror_items, pose.eye, half >= 0 ? race::CourseScene::View::HalfMirror : race::CourseScene::View::Mirror);
@@ -2988,12 +3004,31 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
             for (size_t k = first; k < m.mirror_items.size(); ++k) m.mirror_items[k].alpha = a;
     }
     if (ghost_due) add_ghost(); // (nearer than every car)
+    const gt3r::race::SunParams& env = course_->env();
+    if (mirror_fx) {
+        if (half < 0) course_->add_after_items(m.mirror_items);
+        if (half < 0 && m.particles)
+            m.particles->add_items(m.mirror_items, pose.view, effects_blend_, lens_.has_value(), env,
+                                   race::engine_multiplies_picture() ? course_->color_scale() : 1.0f);
+        if (m.smoke.loaded()) {
+            const float aspect = std::max(rect.w / std::max(rect.h, 1.0f), 1e-3f);
+            const RVec cam_right{pose.view.at(0, 0), pose.view.at(0, 1), pose.view.at(0, 2)};
+            const RVec cam_up{pose.view.at(1, 0), pose.view.at(1, 1), pose.view.at(1, 2)};
+            gt3r::race::TyreSmoke::View sv;
+            sv.forward = RVec{-pose.view.at(2, 0), -pose.view.at(2, 1), -pose.view.at(2, 2)};
+            sv.proj_x = 1.0f / (std::max(t, 1e-3f) * aspect);
+            sv.near_m = 0.01f, sv.far_m = kDepth;
+            if (m.smoke_fog && env.has_env) sv.fog_a = env.fog_a, sv.fog_b = env.fog_b;
+            const size_t smoke_first = m.mirror_items.size();
+            m.smoke.add_items(m.mirror_items, pose.eye, cam_right, cam_up, sv);
+            for (size_t k = smoke_first; k < m.mirror_items.size(); ++k) m.mirror_items[k].cinema_class = 4;
+        }
+    }
     render::DrawOptions o = draw_options(*course_, kDepth, !app_.db()->prologue());
     o.mirrored = true;
     o.prepass_first = true;
     o.far_clip = kDepth; // (the program's far plane: the screen's depth, as the race view's)
     o.post_grade = grade_;
-    const gt3r::race::SunParams& env = course_->env();
     if (env.has_env) {
         o.fog = true, o.fog_gt3 = true;
         o.fog_start = std::max(env.mirror_fog_a, 0.0f);
@@ -3007,7 +3042,37 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
     const render::Mat4 view = render::scale({1, 1, -1}) * pose.view;
     SDL_SetRenderDrawColor(ui.renderer(), 0, 0, 0, 255);
     SDL_RenderFillRect(ui.renderer(), &rect);
-    v.mirror->draw(ui.renderer(), rect, view, proj, pose.eye, m.mirror_items, o);
+    bool drawn_hi = false;
+    if (mirror_hi) {
+        const int tw = std::clamp(int(std::lround(rect.w * 2.0f)), 64, 1024);
+        const int th = std::clamp(int(std::lround(rect.h * 2.0f)), 32, 512);
+        if (v.mirror_w != tw || v.mirror_h != th) {
+            if (v.mirror_tex) SDL_DestroyTexture(v.mirror_tex), v.mirror_tex = nullptr;
+            if (v.mirror_gpu) SDL_ReleaseGPUTexture(app_.gpu()->device(), v.mirror_gpu), v.mirror_gpu = nullptr;
+            v.mirror_w = tw, v.mirror_h = th;
+        }
+        if (!v.mirror_gpu) {
+            SDL_GPUTextureCreateInfo ti{};
+            ti.type = SDL_GPU_TEXTURETYPE_2D;
+            ti.format = render::GpuContext::kColorFormat;
+            ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            ti.width = u32(tw), ti.height = u32(th);
+            ti.layer_count_or_depth = 1;
+            ti.num_levels = 1;
+            ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
+            v.mirror_gpu = SDL_CreateGPUTexture(app_.gpu()->device(), &ti);
+        }
+        if (v.mirror_gpu && v.mirror->draw_to(v.mirror_gpu, tw, th, view, proj, pose.eye, m.mirror_items, o)) {
+            if (!v.mirror_tex) v.mirror_tex = render::wrap_texture(app_.renderer(), v.mirror_gpu, tw, th);
+            if (v.mirror_tex) {
+                SDL_SetTextureScaleMode(v.mirror_tex, SDL_SCALEMODE_LINEAR);
+                SDL_SetTextureBlendMode(v.mirror_tex, SDL_BLENDMODE_NONE);
+                SDL_RenderTexture(ui.renderer(), v.mirror_tex, nullptr, &rect);
+                drawn_hi = true;
+            }
+        }
+    }
+    if (!drawn_hi) v.mirror->draw(ui.renderer(), rect, view, proj, pose.eye, m.mirror_items, o);
     // Its frame: a thin light edge (❓ judged from the original's in-car view).
     SDL_SetRenderDrawColor(ui.renderer(), 200, 200, 200, 255);
     SDL_RenderRect(ui.renderer(), &rect);
