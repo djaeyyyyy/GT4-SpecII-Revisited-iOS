@@ -1147,7 +1147,6 @@ void RaceHud::draw_map_box(float cx, float cy, float size, std::span<const Lette
     // Clean circular dots on the B-Spec circuit map: blue for opponents, red on top for the selected car.
     auto draw_dot = [&](float cx_p, float cy_p, float r_px, u8 rr, u8 gg, u8 bb) {
         const SDL_FPoint c = to_ui(cx_p, cy_p);
-        const float rr_ui = r_px * std::max(m.scale_x, 0.5f);
         constexpr int kSeg = 10;
         SDL_Vertex v[kSeg * 3];
         const SDL_FColor col{float(rr) / 255.0f, float(gg) / 255.0f, float(bb) / 255.0f, 1.0f};
@@ -1155,8 +1154,8 @@ void RaceHud::draw_map_box(float cx, float cy, float size, std::span<const Lette
             const float a0 = float(s) * (6.2831853f / float(kSeg));
             const float a1 = float(s + 1) * (6.2831853f / float(kSeg));
             v[s * 3 + 0] = {c, col, {0, 0}};
-            v[s * 3 + 1] = {{c.x + std::cos(a0) * rr_ui, c.y + std::sin(a0) * rr_ui}, col, {0, 0}};
-            v[s * 3 + 2] = {{c.x + std::cos(a1) * rr_ui, c.y + std::sin(a1) * rr_ui}, col, {0, 0}};
+            v[s * 3 + 1] = {to_ui(cx_p + std::cos(a0) * r_px, cy_p + std::sin(a0) * r_px), col, {0, 0}};
+            v[s * 3 + 2] = {to_ui(cx_p + std::cos(a1) * r_px, cy_p + std::sin(a1) * r_px), col, {0, 0}};
         }
         SDL_RenderGeometry(m.r, nullptr, v, kSeg * 3, nullptr, 0);
     };
