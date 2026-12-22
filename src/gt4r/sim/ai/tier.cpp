@@ -31,8 +31,12 @@ const F kLaunchSpeed = F::raw(0x41000000); // 8
 const F kLightBrake = F::raw(0x3DCCCCCD); // 0.1
 // The brake pedal's share above which the throttle is lifted (no overlap).
 const F kBrakeOverlap = F::raw(0x3D4CCCCD); // 0.05
-// What a car over its comfort in grip may still brake with, at most (0.2).
-const F kBudgetFloor = F::raw(0x3EE66666); // 0.45 (prevent starving brake when turning in too fast)
+// A car at the limit of its tires and still well over its target keeps this much brake (ramped in from 2 to 10 m/s over).
+const F kMinBrake = F::raw(0x3E4CCCCD); // 0.2
+// The pedal rise limit of an urgent braking (1/s): the full pedal in one 60 Hz step, as the program's planner assumes.
+const F kUrgentAttack = F::raw(0x42700000); // 60
+// Above this speed (m/s) the brake's proportional range narrows: the same m/s over the target is more metres lost.
+const F kRangeSpeed = F::raw(0x41F00000); // 30
 
 } // namespace
 
@@ -82,32 +86,45 @@ void tune(Params& p, AiTier t, int grid_index) {
 void shape(const TierProfile& p, const PedalInput& in, PedalState& st, F& brake, F& throttle) {
     const F zero, one(1.0f), half(0.5f);
 
-    // The friction circle: what the cornering leaves of the grip for the brake. The tier's comfort is the grip it is willing
-    // to use (u over grip_use); past it the brake is kept to a light one (kBudgetFloor) so a car over its comfort still
-    // sheds speed, but never more than the tires' real circle leaves (a lock is the one thing this must not do).
+    // The friction circle: what the cornering leaves of the tires' grip for the brake, sqrt(1 - lat^2). The tier's comfort
+    // (grip_use) is not taken off the brake: tune() already slows its arcs, and taking both left a car in its own planned
+    // corner with almost no brake.
     F lat = in.lateral_use < zero ? -in.lateral_use : in.lateral_use;
     if (one < lat) lat = one;
     F u = lat / p.grip_use;
     if (one < u) u = one;
-    const F comfort = gt3r::ee::sqrt(one - u * u), real = gt3r::ee::sqrt(one - lat * lat);
-    // Never choke braking below kBudgetFloor when the car is still meaningfully overspeeding its target.
-    const bool overspeed = (in.target + F(2.0f)) < in.speed;
-    const F floor_lim = overspeed ? kBudgetFloor : (real < kBudgetFloor ? real : kBudgetFloor);
-    const F budget = comfort < floor_lim ? floor_lim : comfort;
+    const F real = gt3r::ee::sqrt(one - lat * lat);
+    const F excess = in.speed - in.target;
+    F urgent = (excess - F(2.0f)) / F(8.0f);
+    if (urgent < zero) urgent = zero;
+    else if (one < urgent) urgent = one;
+    const F least = kMinBrake * urgent;
+    const F budget = real < least ? least : real;
 
     // The brake: proportional to the speed over the target (it fades into the apex), within the budget. The proportion is
     // centred on the target (half its range above it): the program plans its braking point for the full pedal, and a pedal
     // that has already faded by the time the car is at the target would arrive over it.
     F want = brake;
     if (kLightBrake < brake) {
-        F ramp = (in.speed - in.target + p.brake_range * half) / p.brake_range;
+        F range = p.brake_range;
+        if (kRangeSpeed < in.speed) {
+            F k = kRangeSpeed / in.speed;
+            if (k < half) k = half;
+            range = range * k;
+        }
+        F ramp = (excess + range * half) / range;
         if (ramp < zero) ramp = zero;
         else if (one < ramp) ramp = one;
         want = brake * (p.brake_floor + (one - p.brake_floor) * ramp);
     }
     // The pedal's slew (the fall is the trail), then the budget at once: a lock is never waited out.
+    // The rise limit opens with the overspeed: progressive near the target, immediate at a braking point.
+    F hurry = excess / p.brake_range;
+    if (hurry < zero) hurry = zero;
+    else if (one < hurry) hurry = one;
+    const F attack = p.brake_attack + (kUrgentAttack - p.brake_attack) * hurry;
     F out = want;
-    const F lo = st.brake - p.brake_release * in.dt, hi = st.brake + p.brake_attack * in.dt;
+    const F lo = st.brake - p.brake_release * in.dt, hi = st.brake + attack * in.dt;
     if (out < lo) out = lo;
     if (hi < out) out = hi;
     if (budget < out) out = budget;

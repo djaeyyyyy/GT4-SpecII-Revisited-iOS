@@ -31,6 +31,10 @@ namespace gt4r {
 class Disc;
 }
 
+namespace gt4r::sim::suspend {
+struct FieldAccess; // (sim/suspend_snapshot.cpp)
+}
+
 namespace gt4r::sim::ai {
 
 namespace prologue {
@@ -446,6 +450,8 @@ private:
     void stop(Driver& d, gt3r::ee::F steer);
     gt3r::ee::F hold_speed(const Driver& d, gt3r::ee::F target) const;
     void traffic(Driver& d);
+    // Enhanced only: a car beside or closing from behind on `side` (+1 right, -1 left, 0 either) of the driver's car.
+    bool alongside(const Driver& d, float side) const;
     bool request_line(Driver& d, int line, bool at_once);
     // 0x46B480: line k's place at course distance s (any lap), from the span around point `hint`; false (the outputs
     // kept) where the line has none.
@@ -496,6 +502,8 @@ private:
     Band band_;
     u8 limit_player_ = 0, limit_computer_ = 0;
     std::array<u32, 24> soft_{}; // a material's soft flag (the program's table)
+
+    friend struct ::gt4r::sim::suspend::FieldAccess;
 };
 
 } // namespace gt4r::sim::ai

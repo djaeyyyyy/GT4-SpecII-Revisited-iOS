@@ -32,7 +32,7 @@ struct TierProfile {
     F corner_scale;     // x Params::corner_scale (the arcs' speeds)
     F brake_spread;     // +- share of brake_scale, fixed per driver (grid index)
     F corner_spread;    // +- share of corner_scale, fixed per driver
-    F grip_use;         // the share of the tires' grip the driver is willing to use (0..1)
+    F grip_use;         // the lateral share of the grip past which the throttle is eased (0..1)
     F brake_attack;     // pedal rise limit, 1/s
     F brake_release;    // pedal fall limit, 1/s (a low one is a long trail)
     F brake_floor;      // the pedal's share while over the target speed, however little
@@ -55,13 +55,13 @@ struct PedalInput {
     using F = gt3r::ee::F;
     F speed;       // m/s, the car's
     F target;      // m/s, the speed the driver aims at (the arc's, or the next braking point's)
-    F lateral_use; // the lateral share of the tires' grip, 0..1 and above (0: straight)
+    F lateral_use; // the lateral share of the grip with downforce, 0..1 and above (0: straight)
     F dt;          // s
 };
 
 // The program's wanted brake and throttle (`brake`, `throttle`, in and out) shaped by the tier:
-//  - grip: the brake is capped to what the friction circle leaves after the cornering (sqrt(1 - u^2), u the lateral use
-//    over the tier's grip_use), so the wheels do not lock mid-corner;
+//  - grip: the brake is capped to what the friction circle leaves after the cornering (sqrt(1 - lat^2), lat the lateral
+//    use), with a small minimum while well over the target;
 //  - trail: the pedal is proportional to how far the car is over its target speed, so it fades into the apex, and it
 //    falls no faster than brake_release (the cap above still acts at once);
 //  - exit: the throttle rises no faster than throttle_rise, slower while the car is loaded sideways.
