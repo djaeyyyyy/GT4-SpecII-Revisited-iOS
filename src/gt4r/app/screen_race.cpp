@@ -5556,11 +5556,11 @@ public:
                         const size_t car = race_->flow().order()[ord_row];
                         hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(car));
                         const bool is_dnf = race_->world().is_dnf_retired(car);
-                        // Baked 1..6 digits in racemonitor.strb are skipped inside draw_movie(); draw real 1..32 / DNF cleanly.
-                        hud_->draw_position_tag(e.x - 26.0f, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity, 1.0f);
-                        // Replace hidden A-F grid letter next to the car name with its real starting grid number (1..32).
+                        // Baked 1..6 digits in racemonitor.strb are skipped inside draw_movie(); draw real 1..32 / DNF cleanly centered under Pos.
+                        hud_->draw_position_tag(e.x - 30.0f, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity, 0.95f);
+                        // Replace hidden A-F grid letter next to the car name with its real starting grid number (1..32), spaced cleanly for 2 digits.
                         const int gnum = race_->grid_place(car) + 1;
-                        hud_->draw_position_tag(e.x + 171.0f, e.y, std::to_string(gnum), false, car == race_->focused(), e.opacity * 0.92f, 0.68f);
+                        hud_->draw_position_tag(e.x + 174.0f, e.y, std::to_string(gnum), false, car == race_->focused(), e.opacity * 0.92f, 0.62f);
                     }
                 }
                 if (e.name == "TIRE_PANEL") { // (the pit panel's cover, its 80 frames: the external "tire", the diagram and the gauge on it)

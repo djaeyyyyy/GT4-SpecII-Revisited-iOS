@@ -718,11 +718,11 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                 bool is_monitor_pos = false;
                 const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
                 const float dw = x1 - x0, dh = y1 - y0;
-                if (dw > 2.0f && dw <= 42.0f && dh > 4.0f && dh <= 32.0f) {
+                if (dw <= 56.0f && dh <= 38.0f) {
                     for (int k = 0; k < 6; ++k) {
                         if (!has_chip[k]) continue;
-                        if (cx >= chip_x[k] - 54.0f && cx <= chip_x[k] - 6.0f &&
-                            std::fabs(cy - chip_y[k]) <= 16.0f) {
+                        if (cx >= chip_x[k] - 62.0f && cx <= chip_x[k] - 6.0f &&
+                            std::fabs(cy - chip_y[k]) <= 17.0f) {
                             is_monitor_pos = true;
                             break;
                         }
@@ -793,24 +793,29 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             }
             const int align = t.align == 2 ? 1 : t.align == 1 ? 2 : 0;
             std::string words = word(d.words);
-            if (skip_monitor_pos && words.size() == 1 && words[0] >= '1' && words[0] <= '6') {
-                const float tcx = bx + bw * 0.5f, tcy = by + bh * 0.5f;
-                bool in_pos_col = false;
-                for (int k = 0; k < 6; ++k) {
-                    if (!has_chip[k]) continue;
-                    if (tcx >= chip_x[k] - 54.0f && tcx <= chip_x[k] - 6.0f &&
-                        std::fabs(tcy - chip_y[k]) <= 16.0f) {
-                        in_pos_col = true;
-                        break;
+            if (skip_monitor_pos) {
+                const size_t fs = words.find_first_not_of(" \t\r\n");
+                const size_t ls = words.find_last_not_of(" \t\r\n");
+                if (fs != std::string::npos && fs == ls && words[fs] >= '1' && words[fs] <= '6') {
+                    const float tcy = by + bh * 0.5f;
+                    bool in_pos_col = false;
+                    for (int k = 0; k < 6; ++k) {
+                        if (!has_chip[k]) continue;
+                        if (bx <= chip_x[k] - 6.0f && bx + bw >= chip_x[k] - 62.0f &&
+                            std::fabs(tcy - chip_y[k]) <= 17.0f) {
+                            in_pos_col = true;
+                            break;
+                        }
                     }
+                    if (in_pos_col) continue;
                 }
-                if (in_pos_col) continue;
             }
             if (pos_offset > 0 && words.size() == 1 && words[0] >= '1' && words[0] <= '6')
                 words = std::to_string(int(words[0] - '0') + pos_offset);
             menu::TextLayout lay = menu::layout_menu_text_in(words, st, bx, by, bw, bh, align);
-            if (fitted_fields_.count(&t) && lay.width > bw && !words.empty()) {
-                // Cut to the box's width, "..." after the longest start that fits with it.
+            const float fit_w = (skip_monitor_pos && fitted_fields_.count(&t)) ? std::max(40.0f, bw - 14.0f) : bw;
+            if (fitted_fields_.count(&t) && lay.width > fit_w && !words.empty()) {
+                // Cut to the box's width (reserving space for 2-digit grid numbers on B-Spec Monitor), "..." after the longest start.
                 std::string cut = words;
                 while (!cut.empty()) {
                     while (!cut.empty()) { // one whole UTF-8 character off the end
@@ -818,8 +823,8 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                         cut.pop_back();
                         if ((c & 0xC0) != 0x80) break;
                     }
-                    lay = menu::layout_menu_text_in(cut + "...", st, bx, by, bw, bh, align);
-                    if (lay.width <= bw) break;
+                    lay = menu::layout_menu_text_in(cut + "...", st, bx, by, fit_w, bh, align);
+                    if (lay.width <= fit_w) break;
                 }
                 words = cut + "...";
             }
