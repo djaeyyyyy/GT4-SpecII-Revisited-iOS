@@ -31,10 +31,6 @@ namespace gt4r {
 class Disc;
 }
 
-namespace gt4r::sim::suspend {
-struct FieldAccess; // (sim/suspend_snapshot.cpp)
-}
-
 namespace gt4r::sim::ai {
 
 namespace prologue {
@@ -503,7 +499,6 @@ private:
     u8 limit_player_ = 0, limit_computer_ = 0;
     std::array<u32, 24> soft_{}; // a material's soft flag (the program's table)
 
-    friend struct ::gt4r::sim::suspend::FieldAccess;
 };
 
 } // namespace gt4r::sim::ai
