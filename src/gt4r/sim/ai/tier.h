@@ -21,15 +21,23 @@ enum class AiTier : u8 { Exact = 0, Normal, Hard, Aggressive, Pro };
 
 constexpr int kAiTiers = 5;
 
+// Physics-derived car class for AI driving behavior (no hardcoded car names).
+enum class CarClass : u8 { RoadRally = 0, GtTouring = 1, Prototype = 2 };
+
+constexpr int kCarClasses = 3;
+
 // "exact", "normal", "hard", "aggressive", "pro" (case-insensitive); anything else: Exact.
 AiTier parse_tier(std::string_view name);
 const char* tier_name(AiTier t);
 
+// Classify a car from its physical downforce-to-weight ratio (Params::downforce) and surface.
+CarClass classify_car(gt3r::ee::F downforce, bool loose);
+
 // What makes a tier. Constants only (built once, read each step).
 struct TierProfile {
     using F = gt3r::ee::F;
-    F brake_scale;      // x Params::brake (above 1 brakes later; below 1 lifts early and brakes sooner)
-    F corner_scale;     // x Params::corner_scale (the arcs' speeds)
+    F brake_scale;      // x Params::brake (never exceeds 1.00 after spread)
+    F corner_scale;     // x Params::corner_scale (never exceeds 1.00 after spread)
     F brake_spread;     // +- share of brake_scale, fixed per driver (grid index)
     F corner_spread;    // +- share of corner_scale, fixed per driver
     F grip_use;         // the lateral share of the grip past which the throttle is eased (0..1)
@@ -41,10 +49,23 @@ struct TierProfile {
     bool no_rubber_band; // the race's rubber band does not act on the field
 };
 
-const TierProfile& profile(AiTier t);
+// Per-class physics adjustments (braking margin, corner margin, throttle rise, battle spacing).
+struct ClassProfile {
+    using F = gt3r::ee::F;
+    F brake_scale;      // x tier brake_scale
+    F corner_scale;     // x tier corner_scale
+    F throttle_rise;    // x tier throttle_rise
+    F battle_cushion;   // side-by-side cushion (m)
+    F follow_margin;    // extra following distance margin (m)
+    bool allow_divebomb; // whether calculated late-brake passes are permitted for Aggressive/Pro
+};
 
-// A driver's Params for the tier, once at set-up. Per-driver spread by grid index (the same race every time).
+const TierProfile& profile(AiTier t);
+const ClassProfile& class_profile(CarClass c);
+
+// A driver's Params for the tier, once at set-up. Per-driver spread by grid index (clamped <= 1.00x).
 void tune(Params& p, AiTier t, int grid_index);
+void tune(Params& p, AiTier t, int grid_index, CarClass c);
 
 // One driver's pedals as last output (the slew limits' memory).
 struct PedalState {
@@ -59,12 +80,8 @@ struct PedalInput {
     F dt;          // s
 };
 
-// The program's wanted brake and throttle (`brake`, `throttle`, in and out) shaped by the tier:
-//  - grip: the brake is capped to what the friction circle leaves after the cornering (sqrt(1 - lat^2), lat the lateral
-//    use), with a small minimum while well over the target;
-//  - trail: the pedal is proportional to how far the car is over its target speed, so it fades into the apex, and it
-//    falls no faster than brake_release (the cap above still acts at once);
-//  - exit: the throttle rises no faster than throttle_rise, slower while the car is loaded sideways.
+// The program's wanted brake and throttle (`brake`, `throttle`, in and out) shaped by the tier and car class.
 void shape(const TierProfile& p, const PedalInput& in, PedalState& st, gt3r::ee::F& brake, gt3r::ee::F& throttle);
+void shape(const TierProfile& p, const ClassProfile& c, const PedalInput& in, PedalState& st, gt3r::ee::F& brake, gt3r::ee::F& throttle);
 
 } // namespace gt4r::sim::ai

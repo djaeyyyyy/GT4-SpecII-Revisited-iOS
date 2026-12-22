@@ -57,6 +57,20 @@ const char* tier_name(AiTier t) {
     }
 }
 
+CarClass classify_car(F downforce, bool loose) {
+    if (loose) return CarClass::RoadRally;
+    // Params::downforce = (downforce_coef[0] + downforce_coef[1]) / weight (units: 1 / (m/s)^2).
+    // At 50 m/s (180 km/h), downforce * 2500 is the fractional aero grip gain:
+    //   < 0.08 (< 3.2e-5): Road / Rally (minimal aero, softer suspension, longer stopping distance)
+    //   >= 0.25 (>= 1.0e-4): High-downforce Prototype / LMP / Formula
+    //   in between: GT / Touring
+    const F kLowAero(3.2e-5f);
+    const F kHighAero(1.0e-4f);
+    if (downforce < kLowAero) return CarClass::RoadRally;
+    if (downforce < kHighAero) return CarClass::GtTouring;
+    return CarClass::Prototype;
+}
+
 const TierProfile& profile(AiTier t) {
     // Exact's row is the identity (what a caller reading it for a check sees); tune and shape are never called for it.
     //                 brake  corner  b.spr  c.spr  grip   attack release floor  range  rise  rubber
@@ -66,24 +80,51 @@ const TierProfile& profile(AiTier t) {
         {F(0.90f), F(0.92f), F(0.04f), F(0.025f), F(0.86f), F(10.0f), F(8.0f), F(0.60f), F(5.0f), F(1.4f), false},
         // Hard: balanced pace, firm braking bite, clean exit.
         {F(0.96f), F(0.97f), F(0.02f), F(0.015f), F(0.92f), F(14.0f), F(7.0f), F(0.65f), F(4.0f), F(2.0f), false},
-        // Aggressive: slightly later brake without overshooting GT4 racing line limits.
-        {F(1.00f), F(1.00f), F(0.025f), F(0.02f), F(0.94f), F(18.0f), F(9.0f), F(0.70f), F(3.5f), F(2.8f), false},
-        // Pro: near the limit, controlled trail into the apex, smallest spread, no rubber band.
-        {F(1.00f), F(1.00f), F(0.01f), F(0.005f), F(0.96f), F(17.0f), F(5.5f), F(0.60f), F(3.0f), F(2.3f), true},
+        // Aggressive: firm late braking within <= 1.00x GT4 physical limits (max 0.975 * 1.020 = 0.9945).
+        {F(0.975f), F(0.980f), F(0.020f), F(0.015f), F(0.94f), F(18.0f), F(9.0f), F(0.70f), F(3.5f), F(2.8f), false},
+        // Pro: near the limit without overshooting (max 0.990 * 1.008 = 0.9979), controlled trail, no rubber band.
+        {F(0.990f), F(0.995f), F(0.008f), F(0.005f), F(0.96f), F(17.0f), F(5.5f), F(0.60f), F(3.0f), F(2.3f), true},
     };
     const int i = int(t);
     return table[i >= 0 && i < kAiTiers ? i : 0];
 }
 
+const ClassProfile& class_profile(CarClass c) {
+    //                      brake    corner   thr_rise cushion  follow   divebomb
+    static const ClassProfile table[kCarClasses] = {
+        // RoadRally: earlier brake margin, wider corner margin, progressive throttle, no reckless divebombs.
+        {F(0.95f), F(0.97f), F(0.85f), F(2.5f), F(2.0f), false},
+        // GtTouring: balanced door-to-door baseline.
+        {F(0.99f), F(0.99f), F(1.00f), F(2.4f), F(1.0f), true},
+        // Prototype: high aero braking & cornering confidence, sharper throttle rise, wider high-speed cushion.
+        {F(1.00f), F(1.00f), F(1.15f), F(2.8f), F(1.5f), true},
+    };
+    const int i = int(c);
+    return table[i >= 0 && i < kCarClasses ? i : 1];
+}
+
 void tune(Params& p, AiTier t, int grid_index) {
+    tune(p, t, grid_index, CarClass::GtTouring);
+}
+
+void tune(Params& p, AiTier t, int grid_index, CarClass c) {
     if (t == AiTier::Exact) return;
     const TierProfile& pr = profile(t);
+    const ClassProfile& cp = class_profile(c);
     const F one(1.0f);
-    p.brake = p.brake * (pr.brake_scale * (one + pr.brake_spread * spread_unit(grid_index, 0x9E37u)));
-    p.corner_scale = p.corner_scale * (pr.corner_scale * (one + pr.corner_spread * spread_unit(grid_index, 0x85EBu)));
+    F bf = pr.brake_scale * cp.brake_scale * (one + pr.brake_spread * spread_unit(grid_index, 0x9E37u));
+    F cf = pr.corner_scale * cp.corner_scale * (one + pr.corner_spread * spread_unit(grid_index, 0x85EBu));
+    if (one < bf) bf = one;
+    if (one < cf) cf = one;
+    p.brake = p.brake * bf;
+    p.corner_scale = p.corner_scale * cf;
 }
 
 void shape(const TierProfile& p, const PedalInput& in, PedalState& st, F& brake, F& throttle) {
+    shape(p, class_profile(CarClass::GtTouring), in, st, brake, throttle);
+}
+
+void shape(const TierProfile& p, const ClassProfile& c, const PedalInput& in, PedalState& st, F& brake, F& throttle) {
     const F zero, one(1.0f), half(0.5f);
 
     // The friction circle: what the cornering leaves of the tires' grip for the brake, sqrt(1 - lat^2). The tier's comfort
@@ -137,7 +178,7 @@ void shape(const TierProfile& p, const PedalInput& in, PedalState& st, F& brake,
         st.throttle = throttle;
         return;
     }
-    const F rise = p.throttle_rise * (one - half * u);
+    const F rise = (p.throttle_rise * c.throttle_rise) * (one - half * u);
     const F cap = st.throttle + rise * in.dt;
     if (cap < throttle) throttle = cap;
     st.throttle = throttle;
