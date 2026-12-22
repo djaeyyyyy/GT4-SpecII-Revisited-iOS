@@ -537,7 +537,7 @@ bool RaceHud::event_line_at(const HudState& s, float& x, float& y) const {
 
 void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals,
                          const std::function<void(std::span<const MovieExternal>)>& on_externals, int pos_offset,
-                         int player_vis_slot, float slot6_slide, u8 dnf_mask) {
+                         int player_vis_slot, float slot6_slide, u8 dnf_mask, bool skip_monitor_pos) {
     Impl& m = *impl_;
     // A colour of the movie (0xAABBGGRR) through a draw's colour change. A shape without a picture is drawn in its
     // colour as the GS takes a vertex colour (RGB 0xFF full, alpha 0x80 opaque: the Race Monitor's lit row
@@ -620,6 +620,8 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
     size_t last_external = draws.size();
     bool has_row_icon[6]{};
     float row_icon_x[6]{}, row_icon_y[6]{}, row_icon_a[6]{};
+    bool has_chip[6]{};
+    float chip_x[6]{}, chip_y[6]{};
     for (size_t i = 0; i < draws.size(); ++i) {
         if (!draws[i].external.empty()) {
             if (on_externals) last_external = i;
@@ -631,6 +633,12 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                     row_icon_y[k] = draws[i].m[5];
                     row_icon_a[k] = std::clamp(draws[i].mul[3], 0.0f, 1.0f);
                 }
+            }
+            if (skip_monitor_pos && draws[i].external == "chip") {
+                const int k = std::clamp(int(std::lround((draws[i].m[5] - 189.0f) / 32.0f)), 0, 5);
+                has_chip[k] = true;
+                chip_x[k] = draws[i].m[4];
+                chip_y[k] = draws[i].m[5];
             }
         }
     }
@@ -704,6 +712,24 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                 }
                 if (is_baked_digit) continue;
             }
+            // On B-Spec Race Monitor, skip baked 1..6 Pos. digit shapes directly left of each row's paint chip
+            // so real 1..32 / red DNF numbers render cleanly without an opaque draw_box cover.
+            if (skip_monitor_pos) {
+                bool is_monitor_pos = false;
+                const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+                const float dw = x1 - x0, dh = y1 - y0;
+                if (dw > 2.0f && dw <= 42.0f && dh > 4.0f && dh <= 32.0f) {
+                    for (int k = 0; k < 6; ++k) {
+                        if (!has_chip[k]) continue;
+                        if (cx >= chip_x[k] - 54.0f && cx <= chip_x[k] - 6.0f &&
+                            std::fabs(cy - chip_y[k]) <= 16.0f) {
+                            is_monitor_pos = true;
+                            break;
+                        }
+                    }
+                }
+                if (is_monitor_pos) continue;
+            }
             // (A shape over the whole 640 x 480 covers the whole picture: the results page's fade to black, the Race Monitor's background.)
             const bool whole = x0 <= 0.5f && x1 >= 639.5f && y0 <= 0.5f && y1 >= 479.5f;
             for (const race::StrobeMovie::Point& p : d.group->triangles) {
@@ -767,6 +793,19 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             }
             const int align = t.align == 2 ? 1 : t.align == 1 ? 2 : 0;
             std::string words = word(d.words);
+            if (skip_monitor_pos && words.size() == 1 && words[0] >= '1' && words[0] <= '6') {
+                const float tcx = bx + bw * 0.5f, tcy = by + bh * 0.5f;
+                bool in_pos_col = false;
+                for (int k = 0; k < 6; ++k) {
+                    if (!has_chip[k]) continue;
+                    if (tcx >= chip_x[k] - 54.0f && tcx <= chip_x[k] - 6.0f &&
+                        std::fabs(tcy - chip_y[k]) <= 16.0f) {
+                        in_pos_col = true;
+                        break;
+                    }
+                }
+                if (in_pos_col) continue;
+            }
             if (pos_offset > 0 && words.size() == 1 && words[0] >= '1' && words[0] <= '6')
                 words = std::to_string(int(words[0] - '0') + pos_offset);
             menu::TextLayout lay = menu::layout_menu_text_in(words, st, bx, by, bw, bh, align);
@@ -1144,39 +1183,25 @@ void RaceHud::draw_map_box(float cx, float cy, float size, std::span<const Lette
     SDL_SetTextureAlphaMod(m.map_texture, 255);
     const SDL_FRect dst = to_ui(at);
     SDL_RenderTexture(m.r, m.map_texture, nullptr, &dst); // (at its place: the cars are placed on it)
-    // Clean circular dots on the B-Spec circuit map: blue for opponents, red on top for the selected car.
-    auto draw_dot = [&](float cx_p, float cy_p, float r_px, u8 rr, u8 gg, u8 bb) {
-        const SDL_FPoint c = to_ui(cx_p, cy_p);
-        constexpr int kSeg = 10;
-        SDL_Vertex v[kSeg * 3];
-        const SDL_FColor col{float(rr) / 255.0f, float(gg) / 255.0f, float(bb) / 255.0f, 1.0f};
-        for (int s = 0; s < kSeg; ++s) {
-            const float a0 = float(s) * (6.2831853f / float(kSeg));
-            const float a1 = float(s + 1) * (6.2831853f / float(kSeg));
-            v[s * 3 + 0] = {c, col, {0, 0}};
-            v[s * 3 + 1] = {to_ui(cx_p + std::cos(a0) * r_px, cy_p + std::sin(a0) * r_px), col, {0, 0}};
-            v[s * 3 + 2] = {to_ui(cx_p + std::cos(a1) * r_px, cy_p + std::sin(a1) * r_px), col, {0, 0}};
-        }
-        SDL_RenderGeometry(m.r, nullptr, v, kSeg * 3, nullptr, 0);
-    };
+    // Native GT4 disc map dot assets: point_rival (blue) for opponents, point_target (red) on top for selected car.
+    const Impl::Picture& target_pic = m.picture("point_target");
+    const Impl::Picture& rival_pic = m.picture("point_rival");
     for (size_t pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < cars.size(); ++i) {
             const bool is_lit = (i == lit);
             if ((pass == 0) == is_lit) continue;
+            const Impl::Picture& pic = is_lit ? target_pic : rival_pic;
+            if (!pic.texture) continue;
             float mx, my;
             m.map.map(cars[i].x, cars[i].z, mx, my);
-            const float px = at.x + mx * k, py = at.y + my * k;
-            if (is_lit) {
-                draw_dot(px, py, 4.6f, 255, 255, 255); // subtle halo
-                draw_dot(px, py, 3.6f, 255, 48, 48);   // red: selected car
-            } else {
-                draw_dot(px, py, 2.7f, 45, 145, 255);  // blue: other cars
-            }
+            const float s = is_lit ? 1.0f : 0.85f;
+            const float pw = pic.w * s, ph = pic.h * s;
+            m.draw_picture(pic, {at.x + mx * k - pw * 0.5f, at.y + my * k - ph * 0.5f, pw, ph}, kNeutral, 1.0f);
         }
     }
 }
 
-void RaceHud::draw_position_tag(float cx, float cy, const std::string& label, bool is_red, bool is_player, float alpha) {
+void RaceHud::draw_position_tag(float cx, float cy, const std::string& label, bool is_red, bool is_player, float alpha, float scale_mul) {
     Impl& m = *impl_;
     const auto f = m.font("hb_24", 100, 0);
     if (!f.font) return;
@@ -1189,9 +1214,9 @@ void RaceHud::draw_position_tag(float cx, float cy, const std::string& label, bo
     st.font = f.font;
     if (const auto it = m.spacing.find(f.font->name); it != m.spacing.end()) st.spacing = it->second;
     const bool is_dnf = is_red;
-    st.scale_x = is_dnf ? 0.66f : 0.90f;
-    st.scale_y = is_dnf ? 0.80f : 0.96f;
-    const float box_w = 34.0f, box_h = 24.0f;
+    st.scale_x = (is_dnf ? 0.66f : 0.92f) * scale_mul;
+    st.scale_y = (is_dnf ? 0.80f : 0.98f) * scale_mul;
+    const float box_w = std::max(38.0f, float(label.size()) * 14.0f * scale_mul), box_h = std::max(24.0f, 26.0f * scale_mul);
     const menu::TextLayout lay = menu::layout_menu_text_in(label, st, cx - box_w * 0.5f, cy - box_h * 0.5f, box_w, box_h, 2);
     const SDL_FColor col{
         is_red ? 0.96f : (is_player ? 1.0f : 0.94f),

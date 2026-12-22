@@ -5509,13 +5509,18 @@ public:
             // The followed car's picture at the movie's CURRENTCAR_ICON, the course map at MAP_PANEL (❓ the rows'
             // two externals each are not drawn).
             std::vector<RaceHud::MovieExternal> ext;
-            hud_->draw_movie(*monitor_movie_, *monitor_, &ext);
+            hud_->draw_movie(*monitor_movie_, *monitor_, &ext, {}, 0, -1, 1.0f, 0, true);
             std::vector<RaceWorld::Icon> icons;
             for (const RaceHud::MovieExternal& e : ext) {
-                if (e.name == "CURRENTCAR_ICON") icons.push_back({race_->focused(), e.x, e.y, e.opacity, true});
+                if (e.name == "CURRENTCAR_ICON") {
+                    icons.push_back({race_->focused(), e.x, e.y, e.opacity, true});
+                    // Replace top-left yellow A-F sprite with the car's real starting grid number (1..32).
+                    const int gnum = race_->grid_place(race_->focused()) + 1;
+                    hud_->draw_position_tag(e.x - 62.0f, e.y - 36.0f, std::to_string(gnum), false, true, e.opacity, 0.88f);
+                }
                 // The gap strip's cars, the rows' paint chips.
                 if (e.name.rfind("CARPOS_", 0) == 0) {
-                    const size_t at = size_t(e.name.back() - 'A');
+                    const size_t at = size_t(monitor_scroll_) + size_t(e.name.back() - 'A');
                     if (at < race_->flow().order().size()) icons.push_back({race_->flow().order()[at], e.x, e.y, e.opacity});
                 }
                 // A row's sector bars (0x3D7930 "sector": the external's box cut in the lap's sections, each in its colour, a
@@ -5551,7 +5556,11 @@ public:
                         const size_t car = race_->flow().order()[ord_row];
                         hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(car));
                         const bool is_dnf = race_->world().is_dnf_retired(car);
-                        hud_->draw_position_tag(e.x - 28.0f, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity);
+                        // Baked 1..6 digits in racemonitor.strb are skipped inside draw_movie(); draw real 1..32 / DNF cleanly.
+                        hud_->draw_position_tag(e.x - 26.0f, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity, 1.0f);
+                        // Replace hidden A-F grid letter next to the car name with its real starting grid number (1..32).
+                        const int gnum = race_->grid_place(car) + 1;
+                        hud_->draw_position_tag(e.x + 171.0f, e.y, std::to_string(gnum), false, car == race_->focused(), e.opacity * 0.92f, 0.68f);
                     }
                 }
                 if (e.name == "TIRE_PANEL") { // (the pit panel's cover, its 80 frames: the external "tire", the diagram and the gauge on it)
@@ -5768,7 +5777,8 @@ private:
         // A car's letter: its place on the grid (A the front; GRID sprites' frames 1 .. 6).
         auto letter = [&](size_t car) { return std::clamp(race_->grid_place(car), 0, 5) + 1; };
         text("CURRENTCAR", race_->car_short_name(me));
-        m.call("CURRENTCARGRID", "gotoAndStop", {V::number(letter(me))});
+        (void)letter;
+        m.set("CURRENTCARGRID", "_visible", V::boolean(false)); // replaced by starting grid number (1..32)
         {
             const s64 t = std::max<s64>(0, f.time_ms()) / 1000;
             char b[32];
@@ -5886,13 +5896,15 @@ private:
         auto spacing = [](float d) { return std::clamp((d - 20.0f) * 0.0125f, 0.0f, 1.0f) * 38.0f + 20.0f; };
         for (char c = 'A'; c <= 'F'; ++c) m.set(std::string("CARPOS_") + c, "_visible", V::boolean(false));
         for (int g = 1; g <= 5; ++g) m.set("GAP" + std::to_string(g), "_visible", V::boolean(false));
+        const size_t base = size_t(std::max(0, monitor_scroll_));
+        const size_t count = base < order.size() ? std::min<size_t>(6, order.size() - base) : 0;
         float sum = 0;
-        for (size_t k = 1; k < order.size() && k < 6; ++k) sum += spacing(progress(order[k - 1]) - progress(order[k]));
+        for (size_t k = 1; k < count; ++k) sum += spacing(progress(order[base + k - 1]) - progress(order[base + k]));
         float x = (640.0f - sum) * 0.5f + 20.0f, prev_x = x;
-        for (size_t k = 0; k < order.size() && k < 6; ++k) {
-            const size_t car = order[k];
+        for (size_t k = 0; k < count; ++k) {
+            const size_t car = order[base + k];
             float d = 0;
-            if (k > 0) d = progress(order[k - 1]) - progress(car), x += spacing(d);
+            if (k > 0) d = progress(order[base + k - 1]) - progress(car), x += spacing(d);
             const int g = std::clamp(race_->grid_place(car), 0, 5);
             const std::string pos = std::string("CARPOS_") + char('A' + k); // (the strip's k-th place; its letter the car's)
             m.set(pos, "_x", V::number(x));
@@ -5900,7 +5912,7 @@ private:
             (void)g;
             m.set(pos + ".GRID", "_visible", V::boolean(false)); // hide A-F letters on bottom gap strip
             // The pace-up mark (0x3DC2AC): the car gaining on the one ahead of it (0x3FA508).
-            m.set(pos + ".PACEUP_MARK", "_visible", V::boolean(k > 0 && race_->pace_up(car, order[k - 1])));
+            m.set(pos + ".PACEUP_MARK", "_visible", V::boolean(k > 0 && race_->pace_up(car, order[base + k - 1])));
             if (k > 0) {
                 const std::string gap = "GAP" + std::to_string(k);
                 std::string t;
