@@ -1011,3 +1011,136 @@ std::vector<std::string> StrobePlayer::tree() const {
 }
 
 } // namespace gt4r::race
+
+namespace gt4r::race {
+
+// Works on triangles, not groups: the six digits may be one group (or one textured quad) as tall as the whole
+// list. A triangle goes only when every place its group is drawn puts it inside the column, so row plates (wider),
+// the header (higher) and shapes also used elsewhere stay.
+MonitorPosStrip strip_monitor_pos(const std::shared_ptr<StrobeMovie>& movie) {
+    MonitorPosStrip out;
+    if (!movie) return out;
+    constexpr float kLeft = 96.0f, kRight = 6.0f, kWidth = 40.0f, kHalfRow = 16.0f, kSlack = 0.5f;
+
+    std::vector<StrobePlayer::Draw> draws, others;
+    {
+        StrobePlayer player(movie, [](const std::string&, const std::vector<Value>&) { return Value{}; });
+        for (int k = 0; k < 60; ++k) player.advance(1.0f / 30.0f); // (past any opening animation)
+        for (const int frame : {1, 2}) {                           // (a row's plain and lit looks)
+            for (int r = 1; r <= 6; ++r) player.call("BAR" + std::to_string(r), "gotoAndStop", {Value::number(frame)});
+            const std::vector<StrobePlayer::Draw> list = player.draw_list();
+            draws.insert(draws.end(), list.begin(), list.end());
+        }
+        player.go_to(1); // (the commands' panel shares the movie: what it places elsewhere stays)
+        others = player.draw_list();
+    }
+
+    float cx0 = 1e9f, cx1 = -1e9f, cy0 = 1e9f, cy1 = -1e9f;
+    for (const auto& d : draws)
+        if (d.external == "chip") {
+            cx0 = std::min(cx0, d.m[4]), cx1 = std::max(cx1, d.m[4]);
+            cy0 = std::min(cy0, d.m[5]), cy1 = std::max(cy1, d.m[5]);
+        }
+    if (cx0 > cx1) {
+        out.left = " no \"chip\" external found";
+        return out;
+    }
+    const float left = cx0 - kLeft, right = cx1 - kRight, top = cy0 - kHalfRow, bottom = cy1 + kHalfRow;
+    auto inside = [&](float x0, float y0, float x1, float y1) {
+        return x0 >= left - kSlack && x1 <= right + kSlack && y0 >= top - kSlack && y1 <= bottom + kSlack && x1 - x0 <= kWidth;
+    };
+    // A digit is a picture or a bright solid; the column's own dark or coloured cells are not.
+    auto digit_like = [&](const StrobePlayer::Draw& d) {
+        if (d.group->fill >= movie->fills.size()) return false;
+        const StrobeMovie::Fill& f = movie->fills[d.group->fill];
+        if (f.kind == 4) return true;
+        if (f.kind != 0) return false;
+        for (int j = 0; j < 3; ++j)
+            if (float((f.value >> (8 * j)) & 0xFF) / 255.0f * d.mul[j] + d.add[j] < 0.6f) return false;
+        return true;
+    };
+    auto box = [](const StrobePlayer::Draw& d, const StrobeMovie::Point* p, size_t n, float* b) {
+        b[0] = b[1] = 1e9f, b[2] = b[3] = -1e9f;
+        for (size_t i = 0; i < n; ++i) {
+            const float x = d.m[0] * p[i].x + d.m[2] * p[i].y + d.m[4], y = d.m[1] * p[i].x + d.m[3] * p[i].y + d.m[5];
+            b[0] = std::min(b[0], x), b[1] = std::min(b[1], y), b[2] = std::max(b[2], x), b[3] = std::max(b[3], y);
+        }
+    };
+    float ink0 = 1e9f, ink1 = -1e9f;
+    auto took = [&](const float* b) {
+        ++out.removed;
+        ink0 = std::min(ink0, b[0]), ink1 = std::max(ink1, b[2]);
+        for (int k = 0; k < 6; ++k) {
+            const float y = cy0 + (cy1 - cy0) * float(k) / 5.0f;
+            if (b[1] < y + 8.0f && b[3] > y - 8.0f) out.rows |= 1u << k;
+        }
+    };
+
+    for (StrobeMovie::Shape& shape : movie->shapes)
+        for (StrobeMovie::Shape::Group& g : shape.groups) {
+            std::vector<const StrobePlayer::Draw*> places;
+            for (const auto& d : draws)
+                if (d.group == &g) places.push_back(&d);
+            if (places.empty()) continue;
+            std::vector<StrobeMovie::Point> keep;
+            keep.reserve(g.triangles.size());
+            for (size_t i = 0; i + 2 < g.triangles.size(); i += 3) {
+                const StrobeMovie::Point* p = &g.triangles[i];
+                float b[4];
+                bool gone = true;
+                for (const StrobePlayer::Draw* d : places) {
+                    box(*d, p, 3, b);
+                    gone = gone && digit_like(*d) && inside(b[0], b[1], b[2], b[3]);
+                }
+                for (const auto& d : others)
+                    if (gone && d.group == &g) {
+                        box(d, p, 3, b);
+                        gone = inside(b[0], b[1], b[2], b[3]);
+                    }
+                if (!gone) {
+                    keep.insert(keep.end(), p, p + 3);
+                    continue;
+                }
+                for (const StrobePlayer::Draw* d : places) box(*d, p, 3, b), took(b);
+            }
+            g.triangles = std::move(keep);
+        }
+
+    for (StrobeMovie::TextField& t : movie->texts) {
+        const size_t a = t.text.find_first_not_of(" \t\r\n"), z = t.text.find_last_not_of(" \t\r\n.");
+        if (a == std::string::npos || a != z || t.text[a] < '1' || t.text[a] > '6') continue;
+        bool placed = false, gone = true;
+        std::vector<std::array<float, 4>> boxes;
+        for (const auto& d : draws) {
+            if (d.text != &t) continue;
+            const std::array<float, 4> r = text_field_box(d);
+            const float mid_x = r[0] + r[2] * 0.5f, mid_y = r[1] + r[3] * 0.5f;
+            placed = true;
+            gone = gone && mid_x >= left && mid_x <= right && mid_y >= top && mid_y <= bottom;
+            boxes.push_back({r[0], r[1], r[0] + r[2], r[1] + r[3]});
+        }
+        if (!placed || !gone) continue;
+        for (const auto& b : boxes) took(b.data());
+        t.text.clear();
+    }
+
+    if (ink0 <= ink1) out.dx = std::clamp((ink0 + ink1) * 0.5f - (cx0 + cx1) * 0.5f, -64.0f, -26.0f);
+    if (out.rows != 0x3F)
+        for (const auto& d : draws) {
+            float b[4];
+            if (d.group && !d.group->triangles.empty()) box(d, d.group->triangles.data(), d.group->triangles.size(), b);
+            else if (d.text) {
+                const std::array<float, 4> r = text_field_box(d);
+                b[0] = r[0], b[1] = r[1], b[2] = r[0] + r[2], b[3] = r[1] + r[3];
+            } else continue;
+            if (b[2] < left || b[0] > right || b[3] < top || b[1] > bottom) continue;
+            char line[160];
+            const bool group = d.group && d.group->fill < movie->fills.size();
+            std::snprintf(line, sizeof line, " [%s %d box %.0f,%.0f..%.0f,%.0f]", group ? "fill kind" : "text font",
+                          group ? int(movie->fills[d.group->fill].kind) : d.text ? d.text->font : -1, b[0], b[1], b[2], b[3]);
+            out.left += line;
+        }
+    return out;
+}
+
+} // namespace gt4r::race

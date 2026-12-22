@@ -93,6 +93,8 @@ struct WorldSetup {
     int lan_wear = -1, lan_boost = 0;
     bool custom_wear_second = false; // Custom Race: enable GT4 full tire temp/wear table (0x620B60) with lan_wear
     int fuel_use = -1;               // -1 event default, 0 off, 1 on (Custom Race fuel burn & pit refueling)
+    int weather = 0;                 // 0 Original, 1 Clear, 2 Overcast, 3 Fog, 4 Light Rain, 5 Heavy Rain
+    int time_of_day = 0;             // 0 Original, 1 Morning, 2 Midday, 3 Sunset, 4 Night
     int laps = 0;       // the race's laps (the pit stops' last lap; 0 a run without an end)
     int players = 1;    // the first cars are players' (two in the two-player battle), the others the computer's
     bool split_screen = false; // the two-player battle on one screen (its convertibles keep their tops up: race::open_body)
@@ -361,6 +363,7 @@ public:
     // Where the car is in a pit visit (0x35BBD8): 0 none, 1 down the lane or waiting for the choice, 2 the stop's start, 3 its work,
     // 4 its end, 5 out of the box to the lane's end.
     int pit_stage(size_t car) const;
+    bool is_dnf_retired(size_t car) const;
     // F +0x62E (the arcade's "Passing pit lane" mark, the pit pass's pad visit): 0 none.
     int pit_mark(size_t car) const { return session_ && car < car_visuals_.size() ? session_->pit_mark(car) : 0; }
     // A car's own start count: the steps it is still held once the race's count has run out (a mission's later starts).

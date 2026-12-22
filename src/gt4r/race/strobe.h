@@ -198,4 +198,14 @@ private:
 // (0x491418, the box mode with the text at the top). x, y, w, h.
 std::array<float, 4> text_field_box(const StrobePlayer::Draw& d);
 
+// racemonitor.strb bakes "1" .. "6" into its Pos. column; the program draws 1 .. 32 / DNF there instead.
+struct MonitorPosStrip {
+    int removed = 0;   // triangles and static text fields taken out
+    unsigned rows = 0; // bit k: something was taken out of row k (0x3F: all six)
+    float dx = -30.0f; // the column's centre from the row's paint chip (canvas units)
+    std::string left;  // when rows != 0x3F: what still draws over the column, for the log
+};
+// Takes the baked digits out of the parsed movie (once, before any player draws it), so they are never drawn.
+MonitorPosStrip strip_monitor_pos(const std::shared_ptr<StrobeMovie>& movie);
+
 } // namespace gt4r::race

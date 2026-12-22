@@ -30,6 +30,7 @@ struct HudState {
     bool stepless = false;            // a stepless gearbox: forward "C"
     bool driver_view = false;         // the car's own views' panel (in-car, roof, bumper), else the small one
     int place = 1;                    // 1 the leader
+    int total_cars = 0;               // field size shown when show_position_total is enabled
     int lap = 1, laps = 0;            // the lap being driven; the race's laps (0: no count)
     bool no_lap = false;              // no lap count at all
     s64 lap_ms = -1, best_ms = -1, last_ms = -1;
@@ -122,7 +123,7 @@ struct HudState {
     int split = 0, half = 0;
     bool event_gap_lead = false; // the gap is a lead (blue), not behind (red)
     // The display's parts the options leave on (race_display_*).
-    bool show_map = true, show_time = true, show_lap = true, show_position = true, show_meter = true, show_car_name = true, show_g_meter = true;
+    bool show_map = true, show_time = true, show_lap = true, show_position = true, show_position_total = false, show_meter = true, show_car_name = true, show_g_meter = true;
     // The steering display (RaceSteeringDisplay): the player's steering, -1 full left .. 1 full right; none when it is off. It
     // takes the G meter's place and puts the small panel on in every view.
     std::optional<float> steering;
@@ -165,7 +166,10 @@ public:
     // `on_externals`, if set, is called with the movie's external pictures (such as the result rows' car icons) at its
     // last external's place in the draw list: what the movie draws after it (its fade-out) is drawn over them.
     void draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals = nullptr,
-                    const std::function<void(std::span<const MovieExternal>)>& on_externals = {});
+                    const std::function<void(std::span<const MovieExternal>)>& on_externals = {}, int pos_offset = 0,
+                    int player_vis_slot = -1, float slot6_slide = 1.0f, u8 dnf_mask = 0, bool skip_monitor_pos = false);
+    // Draw a crisp native italic position number (1..32) or red "DNF" text at canvas coordinates (640x480).
+    void draw_position_tag(float cx, float cy, const std::string& label, bool is_red, bool is_player, float alpha = 1.0f, float scale_mul = 1.0f);
     // A movie's text field whose words are cut to its box's width with "..." (the Race Monitor's car names: 0x3DA668
     // fits them with 0x48F790 to the field's width).
     void fit_field(const race::StrobeMovie::TextField* field) { fitted_fields_.insert(field); }

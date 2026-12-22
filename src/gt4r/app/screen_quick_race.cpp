@@ -46,6 +46,7 @@
 #include "app/text_keyboard.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -122,6 +123,7 @@ struct CustomRace {
     bool tire_wear = false;   // optional tire wear & AI pit stops in Custom Race
     bool fuel_use = false;    // optional fuel consumption & refueling in Custom Race
     bool ai_enhanced = false; // false = Original (PS2 exact), true = Enhanced
+    int ai_tier = 0;          // 0 Exact, 1 Normal, 2 Hard, 3 Aggressive, 4 Pro (tier.h)
     int ai_rubberband = 2;    // 0 = Off, 1 = 50%, 2 = Full (Enhanced mode)
     bool ai_dnf = false;      // optional rare mechanical DNF (Enhanced mode)
     int grid_class = 0;       // 0 Matched, 1 Endurance, 2 JGTC, 3 Road Only, 4 Open
@@ -143,6 +145,7 @@ struct CustomRace {
         if (const std::string v = get("tire_wear"); !v.empty()) tire_wear = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("fuel_use"); !v.empty()) fuel_use = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("ai_enhanced"); !v.empty()) ai_enhanced = std::atoi(v.c_str()) != 0;
+        if (const std::string v = get("ai_tier"); !v.empty()) ai_tier = std::clamp(std::atoi(v.c_str()), 0, 4);
         if (const std::string v = get("ai_rubberband"); !v.empty()) ai_rubberband = std::clamp(std::atoi(v.c_str()), 0, 2);
         if (const std::string v = get("ai_dnf"); !v.empty()) ai_dnf = std::atoi(v.c_str()) != 0;
         if (const std::string v = get("grid_class"); !v.empty()) grid_class = std::clamp(std::atoi(v.c_str()), 0, 4);
@@ -154,7 +157,7 @@ struct CustomRace {
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
         cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));
         cfg.set(section, "place", std::to_string(place)), cfg.set(section, "tire_wear", tire_wear ? "1" : "0"), cfg.set(section, "fuel_use", fuel_use ? "1" : "0");
-        cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
+        cfg.set(section, "ai_enhanced", ai_enhanced ? "1" : "0"), cfg.set(section, "ai_tier", std::to_string(std::clamp(ai_tier, 0, 4))), cfg.set(section, "ai_rubberband", std::to_string(std::clamp(ai_rubberband, 0, 2)));
         cfg.set(section, "ai_dnf", ai_dnf ? "1" : "0"), cfg.set(section, "grid_class", std::to_string(std::clamp(grid_class, 0, 4))), cfg.set(section, "car", car.label + ":" + std::to_string(car.paint));
         cfg.set(section, "opponents", std::to_string(opponents.size()));
         for (size_t k = 0; k < opponents.size(); ++k) cfg.set(section, "opponent" + std::to_string(k + 1), opponents[k].label + ":" + std::to_string(opponents[k].paint));
@@ -171,7 +174,7 @@ struct CustomRace {
 
 class QuickRaceScreen : public Screen {
 public:
-    explicit QuickRaceScreen(App& app) : app_(app) {
+    explicit QuickRaceScreen(App& app, QuickRaceStart start = QuickRaceStart::All) : app_(app), start_(start) {
         db::SpecDb* sdb = app.db();
         if (!sdb || !app.vfs()) throw FormatError("This disc's events are not read yet.");
         prologue_ = sdb->prologue();
@@ -193,7 +196,21 @@ public:
         custom_.read(app.config(), kCustomSection);
         if (!cars_->find(custom_.car.label)) custom_.car = car_;
         read_saved();
-        pages_.push_back({Page::Top});
+        if (start_ == QuickRaceStart::Custom && !prologue_) {
+            pages_.push_back({Page::Custom});
+        } else if (start_ == QuickRaceStart::Missions && !prologue_) {
+            bool found_mission = false;
+            for (size_t i = 0; i < categories_.size(); ++i) {
+                if (categories_[i].group == "Missions") {
+                    pages_.push_back({Page::List, i, {}});
+                    found_mission = true;
+                    break;
+                }
+            }
+            if (!found_mission) pages_.push_back({Page::Top});
+        } else {
+            pages_.push_back({Page::Top});
+        }
         script_from_env();
     }
 
@@ -244,7 +261,11 @@ public:
             page_header(app, ui, "QUICK RACE", "Save the custom race");
             return keys_.draw(ui, typed_text_);
         }
-        page_header(app, ui, "QUICK RACE", title(p));
+        const char* hdr_label = start_ == QuickRaceStart::Custom ? "CUSTOM MODE"
+                              : start_ == QuickRaceStart::GtMode ? "GRAN TURISMO MODE"
+                              : start_ == QuickRaceStart::Missions ? "MISSION MODE"
+                              : "QUICK RACE";
+        page_header(app, ui, hdr_label, title(p));
         p.rows.render(ui, {20, 28, 410, 17 * 18 + 1});
         float y = 34;
         const auto line = [&](const std::string& t, Color c = colors::kText) {
@@ -266,8 +287,14 @@ public:
             y += 8;
             line("The opponents drive as Arcade's single race has them: the game sets no skill per driver (Arcade's difficulty chooses which cars race). Fill the grid like Arcade draws them at a level, or choose each car.", colors::kDim);
             if (typing_) y += 8, line("Type a name, then Enter.", colors::kAccent), line(typed_text_ + "_", colors::kText);
-        } else if (p.kind == Page::Top)
-            line("Any event of the game with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
+        } else if (p.kind == Page::Top) {
+            if (start_ == QuickRaceStart::GtMode)
+                line("Gran Turismo Mode events with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
+            else if (start_ == QuickRaceStart::Missions)
+                line("Jump directly into GT4 Driving Missions with zero save changes.", colors::kDim);
+            else
+                line("Any event of the game with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
+        }
         if (p.kind == Page::Setup) {
             line("The event's entry rules are not asked for. The results are not kept in your game.", colors::kDim);
         }
@@ -393,6 +420,14 @@ private:
                 cat.events.push_back(events_.size());
                 events_.push_back(std::move(q));
             }
+            // Include extra/bonus circuits from the disc database (e.g. Spec II additions) not listed in Arcade scripts.
+            for (const db::CourseEntry& c : app.db()->courses()) {
+                if (c.label.empty() || !seen.insert(c.label).second || !app.vfs()->exists("crs/" + c.label)) continue;
+                QuickEvent q;
+                q.kind = Kind::Arcade, q.id = "arcade:" + c.label, q.course = c.label, q.name = q.course_name = course_name(c.label);
+                cat.events.push_back(events_.size());
+                events_.push_back(std::move(q));
+            }
             if (!cat.events.empty()) categories_.push_back(std::move(cat));
         }
         LOG_INFO("Quick race: %zu events in %zu lists", events_.size(), categories_.size());
@@ -404,6 +439,8 @@ private:
         if (p.kind == Page::Setup && event_ >= 0) return events_[size_t(event_)].name;
         if (p.kind == Page::Custom) return custom_.name.empty() ? std::string("Custom race") : "Custom race: " + custom_.name;
         if (p.kind == Page::Courses) return "Custom race: the course";
+        if (start_ == QuickRaceStart::GtMode) return "Gran Turismo Mode";
+        if (start_ == QuickRaceStart::Missions) return "Mission Mode";
         return "Choose an event";
     }
     const QuickEvent* shown_event(const Page& p) const {
@@ -419,19 +456,23 @@ private:
         PageRows& r = p.rows;
         r.rows.clear();
         if (p.kind == Page::Top) {
-            if (!prologue_) r.heading("Custom race");
-            if (!prologue_) r.action("Custom race", custom_.name.empty() ? course_name(custom_.course) : custom_.name, "set it up", [this] {
+            const bool only_gt = (start_ == QuickRaceStart::GtMode);
+            const bool only_missions = (start_ == QuickRaceStart::Missions);
+            if (!prologue_ && !only_gt && !only_missions) r.heading("Custom race");
+            if (!prologue_ && !only_gt && !only_missions) r.action("Custom race", custom_.name.empty() ? course_name(custom_.course) : custom_.name, "set it up", [this] {
                 go_ = [this] { open_custom(); };
             });
-            for (size_t i = 0; i < saved_.size() && !prologue_; ++i) {
+            for (size_t i = 0; i < saved_.size() && !prologue_ && !only_gt && !only_missions; ++i) {
                 PageRow& row = r.action(saved_[i].name, course_name(saved_[i].course), "set it up", [this, i] {
                     go_ = [this, i] { custom_ = saved_[i], open_custom(); };
                 });
                 row.other = [this, i] { go_ = [this, i] { remove_saved(i); }; }, row.other_hint = "delete it";
             }
-            if (event_ >= 0) r.action("Last event", events_[size_t(event_)].name, "set it up", [this] { go_ = [this] { open_setup(); }; });
-            std::string group = prologue_ ? std::string() : std::string("Custom race");
+            if (event_ >= 0 && !only_gt && !only_missions) r.action("Last event", events_[size_t(event_)].name, "set it up", [this] { go_ = [this] { open_setup(); }; });
+            std::string group = (prologue_ || only_gt || only_missions) ? std::string() : std::string("Custom race");
             for (size_t i = 0; i < categories_.size(); ++i) {
+                if (only_gt && categories_[i].group != "Gran Turismo mode") continue;
+                if (only_missions && categories_[i].group != "Missions") continue;
                 if (categories_[i].group != group) r.heading(group = categories_[i].group);
                 r.action(categories_[i].title, std::to_string(categories_[i].events.size()), "list its events", [this, i] {
                     go_ = [this, i] {
@@ -652,16 +693,183 @@ private:
             std::unordered_map<std::string, int> label_count;
             const std::string player_label = custom_.car.label;
             const CarCatalog::Car* player_car = cars_->find(player_label);
-            maker_count[maker_of(player_label)] = 1;
+            maker_count[maker_of(player_label)] = 1; // re-seeded after ext DB loads
             label_count[player_label] = 1;
+
+            // Load optional external car_grid_db.ini (allows flexible mod overrides without rebuilding).
+            struct ExtCarInfo { std::string maker, cls, era, hp_tier, pair_group; };
+            std::map<std::string, ExtCarInfo> ext_by_label;
+            std::map<std::string, ExtCarInfo> ext_by_norm;
+            int ext_max_per_maker = 2;
+            bool ext_prefer_pairs = true;
+            bool ext_adjacent_grid_pairs = false;
+            float ext_split = 0.50f;
+            auto norm_car_key = [](std::string_view s) {
+                std::string low;
+                low.reserve(s.size());
+                for (unsigned char ch : s) low.push_back(char(std::tolower(ch)));
+                const char* tags[] = {"(jgtc)", "(lm)", "(dtm)", "(etcc)", "(wrc)", "(le mans)", "(d1gp)", "(team oreca)"};
+                for (const char* t : tags) {
+                    const std::string_view tv(t);
+                    size_t at = 0;
+                    while ((at = low.find(tv, at)) != std::string::npos) low.erase(at, tv.size());
+                }
+                std::string out_k;
+                out_k.reserve(low.size());
+                for (unsigned char ch : low) {
+                    if (std::isalnum(ch)) out_k.push_back(char(ch));
+                }
+                return out_k;
+            };
+            {
+                auto trim = [](std::string_view sv) {
+                    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+                    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+                    return std::string(sv);
+                };
+                const char* paths[] = {"config/car_grid_db.ini", "car_grid_db.ini"};
+                for (const char* cp : paths) {
+                    const std::optional<Bytes> raw = host::read(cp);
+                    if (!raw || raw->empty()) continue;
+                    const std::string text(reinterpret_cast<const char*>(raw->data()), raw->size());
+                    std::string section;
+                    size_t pos = 0;
+                    while (pos < text.size()) {
+                        size_t nl = text.find('\n', pos);
+                        if (nl == std::string::npos) nl = text.size();
+                        std::string line = trim(std::string_view(text).substr(pos, nl - pos));
+                        pos = nl + 1;
+                        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+                        if (line.front() == '[' && line.back() == ']') {
+                            section = trim(std::string_view(line).substr(1, line.size() - 2));
+                            continue;
+                        }
+                        const size_t eq = line.find('=');
+                        if (eq == std::string::npos) continue;
+                        const std::string key = trim(std::string_view(line).substr(0, eq));
+                        const std::string val = trim(std::string_view(line).substr(eq + 1));
+                        if (section == "settings") {
+                            if (key == "max_per_maker") ext_max_per_maker = std::clamp(std::atoi(val.c_str()), 1, 6);
+                            else if (key == "prefer_pairs") ext_prefer_pairs = (std::atoi(val.c_str()) != 0);
+                            else if (key == "adjacent_grid_pairs") ext_adjacent_grid_pairs = (std::atoi(val.c_str()) != 0);
+                            else if (key == "multiclass_split") ext_split = std::clamp(float(std::atof(val.c_str())), 0.1f, 0.9f);
+                        } else if (section == "cars") {
+                            ExtCarInfo info;
+                            size_t c0 = 0, part = 0;
+                            while (c0 <= val.size() && part < 5) {
+                                const size_t bar = val.find('|', c0);
+                                const std::string tok = trim(std::string_view(val).substr(c0, bar == std::string::npos ? std::string::npos : bar - c0));
+                                if (part == 0) info.maker = tok;
+                                else if (part == 1) info.cls = tok;
+                                else if (part == 2) info.era = tok;
+                                else if (part == 3) info.hp_tier = tok;
+                                else if (part == 4) info.pair_group = tok;
+                                if (bar == std::string::npos) break;
+                                c0 = bar + 1;
+                                ++part;
+                            }
+                            if (!key.empty()) {
+                                ext_by_label[key] = info;
+                                const std::string nk = norm_car_key(key);
+                                if (!nk.empty()) ext_by_norm[nk] = std::move(info);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            auto find_ext_car = [&](const CarCatalog::Car& car) -> const ExtCarInfo* {
+                if (const auto it = ext_by_label.find(car.label); it != ext_by_label.end()) return &it->second;
+                const std::string nk_name = norm_car_key(car.name);
+                if (!nk_name.empty()) {
+                    if (const auto it = ext_by_norm.find(nk_name); it != ext_by_norm.end()) return &it->second;
+                }
+                if (!car.maker.empty()) {
+                    const std::string nk_full = norm_car_key(car.maker + " " + car.name);
+                    if (!nk_full.empty()) {
+                        if (const auto it = ext_by_norm.find(nk_full); it != ext_by_norm.end()) return &it->second;
+                    }
+                }
+                return nullptr;
+            };
+            auto ext_maker_of = [&](const std::string& label) -> std::string {
+                if (const CarCatalog::Car* c = cars_->find(label)) {
+                    if (const ExtCarInfo* info = find_ext_car(*c); info && !info->maker.empty()) return info->maker;
+                }
+                return maker_of(label);
+            };
+            auto pair_key_of = [&](const std::string& label) -> std::string {
+                if (const CarCatalog::Car* c = cars_->find(label)) {
+                    if (const ExtCarInfo* info = find_ext_car(*c); info && !info->pair_group.empty()) return info->pair_group;
+                }
+                return ext_maker_of(label);
+            };
+            auto group_pairs = [&](std::vector<PickedCar>& vec) {
+                if (!ext_adjacent_grid_pairs || vec.size() < 3) return;
+                std::vector<PickedCar> ordered;
+                ordered.reserve(vec.size());
+                std::vector<bool> used(vec.size(), false);
+                for (size_t i = 0; i < vec.size(); ++i) {
+                    if (used[i]) continue;
+                    used[i] = true;
+                    const std::string pk = pair_key_of(vec[i].label);
+                    ordered.push_back(vec[i]);
+                    if (pk.empty()) continue;
+                    for (size_t j = i + 1; j < vec.size(); ++j) {
+                        if (!used[j] && pair_key_of(vec[j].label) == pk) {
+                            used[j] = true;
+                            ordered.push_back(vec[j]);
+                        }
+                    }
+                }
+                vec.swap(ordered);
+            };
+
+            maker_count.clear();
+            maker_count[ext_maker_of(player_label)] = 1;
+
+            // One-time auto-export of all cars from the user's disc (100% exact 1:1 labels + names).
+            if (!cars_->cars().empty() && !host::read("config/car_grid_db_export.ini")) {
+                std::string dump;
+                dump.reserve(cars_->cars().size() * 88 + 512);
+                dump += "# Auto-exported full car catalog from your local GT4 / Spec II disc\n";
+                dump += "# You can copy/edit entries from here into config/car_grid_db.ini.\n";
+                dump += "# Format: <car_label> = <maker> | <class> | <era> | <hp_tier> | <pair_group> # <name>\n\n";
+                dump += "[settings]\nmax_per_maker = " + std::to_string(ext_max_per_maker) + "\n";
+                dump += "prefer_pairs = " + std::string(ext_prefer_pairs ? "1" : "0") + "\n";
+                dump += "adjacent_grid_pairs = " + std::string(ext_adjacent_grid_pairs ? "1" : "0") + "\n";
+                dump += "multiclass_split = " + std::to_string(ext_split) + "\n\n[cars]\n";
+                for (const CarCatalog::Car& c : cars_->cars()) {
+                    const ExtCarInfo* info = find_ext_car(c);
+                    const std::string mk = (info && !info->maker.empty()) ? info->maker : (c.maker.empty() ? "Unknown" : c.maker);
+                    std::string cl = (info && !info->cls.empty()) ? info->cls : "";
+                    if (cl.empty()) {
+                        if (is_prototype(c)) cl = "LMP";
+                        else if (is_jgtc_gt500(c)) cl = "GT500";
+                        else if (is_jgtc_gt300(c)) cl = "GT300";
+                        else if (is_tuner_or_gt(c)) cl = "GT2";
+                        else if (is_race_car(c)) cl = "RACE";
+                        else cl = "ROAD";
+                    }
+                    std::string era = (info && !info->era.empty()) ? info->era : "";
+                    if (era.empty()) {
+                        era = (c.year > 0) ? (std::to_string((c.year / 10) * 10) + "s") : "2000s";
+                    }
+                    const std::string hp_tier = (info && !info->hp_tier.empty()) ? info->hp_tier : (is_race_car(c) ? "HIGH" : "MID");
+                    const std::string pg = (info && !info->pair_group.empty()) ? info->pair_group : mk;
+                    dump += c.label + " = " + mk + " | " + cl + " | " + era + " | " + hp_tier + " | " + pg + " # " + c.name + "\n";
+                }
+                const Bytes dump_bytes(dump.begin(), dump.end());
+                host::write("config/car_grid_db_export.ini", dump_bytes);
+            }
 
             auto try_add = [&](std::vector<PickedCar>& out, const PickedCar& cand, bool strict_maker, int max_non_player_dup) -> bool {
                 if (int(out.size()) >= count || cand.label.empty()) return false;
-                const std::string mk = maker_of(cand.label);
+                const std::string mk = ext_maker_of(cand.label);
                 const bool is_player_model = (cand.label == player_label);
                 if (is_player_model && label_count[cand.label] >= 2) return false;
                 if (!is_player_model && label_count[cand.label] >= max_non_player_dup) return false;
-                if (strict_maker && maker_count[mk] >= 2) return false;
+                if (strict_maker && maker_count[mk] >= ext_max_per_maker) return false;
                 PickedCar chosen = cand;
                 if (is_player_model && chosen.paint == custom_.car.paint) chosen.paint = pick_paint(chosen.label, custom_.car.paint);
                 out.push_back(chosen);
@@ -673,22 +881,25 @@ private:
             auto fill_bucket = [&](std::vector<PickedCar>& out, int target_size,
                                    const std::vector<const CarCatalog::Car*>& primary,
                                    const std::vector<const CarCatalog::Car*>& fallback) {
-                for (const CarCatalog::Car* car : primary) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
-                }
-                for (const CarCatalog::Car* car : fallback) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, true, 1);
-                }
-                for (const CarCatalog::Car* car : primary) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
-                }
-                for (const CarCatalog::Car* car : fallback) {
-                    if (int(out.size()) >= target_size) return;
-                    try_add(out, {car->label, pick_paint(car->label, -1)}, false, 2);
-                }
+                auto add_with_pair = [&](const std::vector<const CarCatalog::Car*>& pool, bool strict_maker, int max_dup) {
+                    for (const CarCatalog::Car* car : pool) {
+                        if (int(out.size()) >= target_size) return;
+                        if (!try_add(out, {car->label, pick_paint(car->label, -1)}, strict_maker, max_dup)) continue;
+                        if (ext_prefer_pairs && strict_maker && int(out.size()) < target_size) {
+                            const std::string pk = pair_key_of(car->label);
+                            if (!pk.empty()) {
+                                for (const CarCatalog::Car* mate : pool) {
+                                    if (mate == car || pair_key_of(mate->label) != pk) continue;
+                                    if (try_add(out, {mate->label, pick_paint(mate->label, -1)}, true, 1)) break;
+                                }
+                            }
+                        }
+                    }
+                };
+                add_with_pair(primary, true, 1);
+                add_with_pair(fallback, true, 1);
+                add_with_pair(primary, false, 2);
+                add_with_pair(fallback, false, 2);
             };
 
             std::vector<PickedCar> out;
@@ -701,6 +912,20 @@ private:
                 // - JGTC      (2): ~50% GT500     (front) + ~50% GT300      (back)
                 std::vector<const CarCatalog::Car*> group_a, group_b, other_race;
                 for (const CarCatalog::Car& car : cars_->cars()) {
+                    if (const ExtCarInfo* einfo = find_ext_car(car); einfo && !einfo->cls.empty()) {
+                        const std::string& cl = einfo->cls;
+                        if (gcls == 1) {
+                            if (cl == "LMP" || cl == "GT1") group_a.push_back(&car);
+                            else if (cl == "GT2" || cl == "TUNED") group_b.push_back(&car);
+                            else if (cl == "GT500" || cl == "GT300" || cl == "RALLY") other_race.push_back(&car);
+                            continue;
+                        } else {
+                            if (cl == "GT500") group_a.push_back(&car);
+                            else if (cl == "GT300") group_b.push_back(&car);
+                            else if (cl == "GT2" || cl == "TUNED") other_race.push_back(&car);
+                            continue;
+                        }
+                    }
                     if (gcls == 1) {
                         if (is_prototype(car)) group_a.push_back(&car);
                         else if (is_tuner_or_gt(car)) group_b.push_back(&car);
@@ -715,12 +940,19 @@ private:
                 std::shuffle(group_b.begin(), group_b.end(), rng);
                 std::shuffle(other_race.begin(), other_race.end(), rng);
 
-                const int want_a = (count + 1) / 2;
+                const int want_a = std::clamp(int(std::lround(float(count) * ext_split)), 1, std::max(1, count - 1));
                 std::vector<PickedCar> grid_a, grid_b;
                 grid_a.reserve(size_t(want_a));
                 grid_b.reserve(size_t(count - want_a));
                 fill_bucket(grid_a, want_a, group_a, other_race);
                 fill_bucket(grid_b, count - int(grid_a.size()), group_b, other_race);
+                if (ext_adjacent_grid_pairs) {
+                    group_pairs(grid_a);
+                    group_pairs(grid_b);
+                } else {
+                    std::shuffle(grid_a.begin(), grid_a.end(), rng);
+                    std::shuffle(grid_b.begin(), grid_b.end(), rng);
+                }
                 // Place faster class (Prototype / GT500) ahead of slower class (GT / Tuned / GT300).
                 out.insert(out.end(), grid_a.begin(), grid_a.end());
                 out.insert(out.end(), grid_b.begin(), grid_b.end());
@@ -762,8 +994,23 @@ private:
                         else if (same_kind && (close_price || close_era)) class_pool.push_back(&car);
                         else rest_pool.push_back(&car);
                     }
-                    std::shuffle(tight_pool.begin(), tight_pool.end(), rng);
-                    std::shuffle(class_pool.begin(), class_pool.end(), rng);
+                    auto closeness = [&](const CarCatalog::Car* car) {
+                        float score = 0.0f;
+                        if (ref_price > 0 && car->price > 0) {
+                            score += std::fabs(std::log(float(car->price) / float(ref_price))) * 2.5f;
+                        } else if (ref_price > 0) {
+                            score += 2.0f;
+                        }
+                        if (player_year > 0 && car->year > 0) {
+                            score += float(std::abs(car->year - player_year)) * 0.12f;
+                        } else if (player_year > 0) {
+                            score += 1.0f;
+                        }
+                        std::uniform_real_distribution<float> jitter(0.0f, 0.35f);
+                        return score + jitter(rng);
+                    };
+                    std::sort(tight_pool.begin(), tight_pool.end(), [&](const CarCatalog::Car* a, const CarCatalog::Car* b) { return closeness(a) < closeness(b); });
+                    std::sort(class_pool.begin(), class_pool.end(), [&](const CarCatalog::Car* a, const CarCatalog::Car* b) { return closeness(a) < closeness(b); });
                     std::shuffle(rest_pool.begin(), rest_pool.end(), rng);
 
                     if (gcls == 4) {
@@ -778,6 +1025,11 @@ private:
                         }
                         fill_bucket(out, count, class_pool, rest_pool);
                     }
+                }
+                if (ext_adjacent_grid_pairs) {
+                    group_pairs(out);
+                } else {
+                    std::shuffle(out.begin(), out.end(), rng);
                 }
             }
             while (int(out.size()) < count) {
@@ -810,9 +1062,7 @@ private:
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
         r.choice("Tire wear", {"Off", "On"}, custom_.tire_wear ? 1 : 0, [this](size_t i) { custom_.tire_wear = i == 1, keep_custom(); });
         r.choice("Fuel use", {"Off", "On"}, custom_.fuel_use ? 1 : 0, [this](size_t i) { custom_.fuel_use = i == 1, keep_custom(); });
-        r.choice("AI mode", {"Original", "Enhanced"}, custom_.ai_enhanced ? 1 : 0, [this](size_t i) { custom_.ai_enhanced = i == 1, keep_custom(); });
-        r.choice("AI rubber-band", {"Off", "50%", "Full"}, size_t(std::clamp(custom_.ai_rubberband, 0, 2)), [this](size_t i) { custom_.ai_rubberband = int(i), keep_custom(); });
-        r.choice("AI mechanical DNF", {"Off", "On"}, custom_.ai_dnf ? 1 : 0, [this](size_t i) { custom_.ai_dnf = i == 1, keep_custom(); });
+        // AI mode, difficulty, rubber-band, and DNF are now configured globally in Settings > Gameplay.
         const int most = field_size(custom_.course) - 1;
         if (most <= 0) {
             r.info("Opponents", "none on this course");
@@ -958,9 +1208,7 @@ private:
             s.grid_slots = custom_.grid_slots();
             s.tire_wear = custom_.tire_wear ? 1 : 0;
             s.fuel_use = custom_.fuel_use ? 1 : 0;
-            s.ai_mode = custom_.ai_enhanced ? 1 : 0;
-            s.ai_rubberband = custom_.ai_rubberband == 0 ? 0.0f : custom_.ai_rubberband == 1 ? 0.5f : 1.0f;
-            s.ai_dnf = custom_.ai_dnf ? 1 : 0;
+            // Global AI settings come from Settings > Gameplay (config.ini [ai]).
             LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);
             std::unique_ptr<Screen> race = make_race_screen(app, s);
             race_menus_ = std::move(rt);
@@ -1192,6 +1440,7 @@ private:
     }
 
     App& app_;
+    QuickRaceStart start_ = QuickRaceStart::All;
     std::shared_ptr<CarCatalog> cars_;
     std::vector<QuickEvent> events_;
     std::vector<Category> categories_;
@@ -1226,6 +1475,6 @@ private:
 
 } // namespace
 
-std::unique_ptr<Screen> make_quick_race_screen(App& app) { return std::make_unique<QuickRaceScreen>(app); }
+std::unique_ptr<Screen> make_quick_race_screen(App& app, QuickRaceStart start) { return std::make_unique<QuickRaceScreen>(app, start); }
 
 } // namespace gt4r

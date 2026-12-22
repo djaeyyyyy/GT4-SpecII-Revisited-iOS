@@ -17,6 +17,7 @@
 #include "gt4r/race/simulation.h"
 #include "gt4r/sim/ai/course_lines.h"
 #include "gt4r/sim/ai/tables.h"
+#include "gt4r/sim/ai/tier.h"
 #include "gt4r/sim/session.h"
 
 #include <array>
@@ -101,6 +102,9 @@ struct Pace {
     float ai_rubberband_scale = 1.0f; // [0..1]: 0 disables rubber-banding and EE 0.99999988 drift in Enhanced mode
     bool ai_dnf = false;              // Enhanced mode only: occasional realistic mechanical retirements
     float ai_dnf_chance_per_lap = 0.008f; // ~0.8% per AI car per lap (~45% chance of >=1 DNF in a 15-car, 5-lap race)
+    // The computer drivers' difficulty tier (tier.h). Exact: the program's drivers, bit for bit. Not part of a race record
+    // (world_record.cpp), so a record of another tier's race does not replay as it was driven: tiers are for offline races.
+    AiTier tier = AiTier::Exact;
 };
 
 // What a driver did, for checks and tools.
@@ -293,6 +297,8 @@ public:
     // passes its configuration's +0xCBDE when that is 1 and no mode is asked.)
     // The driver's kind after it (8: stopped) is the session's to hold the car by (its clutch open).
     void finish(size_t car, int mode, bool player_car = false);
+    bool is_dnf_retired(size_t car) const;
+    bool is_dnf_hidden(size_t car) const;
     // The same with the car's mark of it (F +0x4B2, 0x343D78), as the races' finish (the conductor's virtual 21) and a test's end do;
     // and the computer's cars sent to cruise as a test's player has ended it (0x3F88E8).
     void finish_run(Session& session, size_t car, int mode = 3);
@@ -428,6 +434,7 @@ private:
     void replan(Driver& d);
     gt3r::ee::F corner_speed(const Driver& d, int i);
     gt3r::ee::F ai_grip(const Driver& d, int surface) const;
+    gt3r::ee::F lateral_use(const Driver& d) const; // (tier.h) the lateral share of the tires' grip, 0 .. 1 and above
     void speed_control(Driver& d, gt3r::ee::F target, gt3r::ee::F gain);
     void steer_to(Driver& d, gt3r::ee::F target);
     void bspec_experience(Driver& d, int table, gt3r::ee::F v);
@@ -439,6 +446,8 @@ private:
     void stop(Driver& d, gt3r::ee::F steer);
     gt3r::ee::F hold_speed(const Driver& d, gt3r::ee::F target) const;
     void traffic(Driver& d);
+    // Enhanced only: a car beside or closing from behind on `side` (+1 right, -1 left, 0 either) of the driver's car.
+    bool alongside(const Driver& d, float side) const;
     bool request_line(Driver& d, int line, bool at_once);
     // 0x46B480: line k's place at course distance s (any lap), from the span around point `hint`; false (the outputs
     // kept) where the line has none.
@@ -489,6 +498,7 @@ private:
     Band band_;
     u8 limit_player_ = 0, limit_computer_ = 0;
     std::array<u32, 24> soft_{}; // a material's soft flag (the program's table)
+
 };
 
 } // namespace gt4r::sim::ai

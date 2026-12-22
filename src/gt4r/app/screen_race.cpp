@@ -113,6 +113,7 @@
 #include <deque>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -211,6 +212,7 @@ struct Setup {
     int tire_wear = -1;
     int fuel_use = -1;
     int ai_mode = -1;
+    int ai_tier = -1;
     float ai_rubberband = -1.0f;
     int ai_dnf = -1;
     std::string sequence; // `menus=single_race`: the race's own menus (the sequence's quick project) round the race
@@ -860,9 +862,27 @@ public:
         ws.conductor = setup.conductor, ws.section = setup.rules.section;
         ws.own_hold = setup.skip == 0 && race::start_hold_steps(setup.start, setup.start_seconds) > 0;
         ws.pace = setup.pace;
-        if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
-        if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
-        if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
+        const bool is_solo_seq = setup.solo || setup.sequence == "time_trial" || setup.sequence == "freerun" || setup.sequence == "machinetest" || is_license(setup.sequence);
+        const bool ai_safe = !setup.online && setup.replay_file.empty() && !setup.demo_run && !setup.world_record &&
+                             setup.sequence != "replay" && setup.sequence != "mission" && !is_solo_seq;
+        if (ai_safe) {
+            const std::string g_mode = app.config().get("ai", "ai_mode").value_or("original");
+            const std::string g_tier = app.config().get("ai", "ai_tier").value_or("exact");
+            const std::string g_rb = app.config().get("ai", "ai_rubberband").value_or("1");
+            const std::string g_dnf = app.config().get("ai", "ai_dnf").value_or("off");
+            ws.pace.ai_mode = (g_mode == "enhanced") ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+            ws.pace.tier = sim::ai::parse_tier(g_tier);
+            ws.pace.ai_rubberband_scale = std::clamp(float(std::atof(g_rb.c_str())), 0.0f, 1.0f);
+            ws.pace.ai_dnf = (g_dnf == "on" || g_dnf == "1");
+            if (setup.ai_mode >= 0) ws.pace.ai_mode = setup.ai_mode == 1 ? sim::ai::AiMode::Enhanced : sim::ai::AiMode::Original;
+            if (setup.ai_tier >= 0) ws.pace.tier = sim::ai::AiTier(std::clamp(setup.ai_tier, 0, sim::ai::kAiTiers - 1));
+            if (setup.ai_rubberband >= 0.0f) ws.pace.ai_rubberband_scale = std::clamp(setup.ai_rubberband, 0.0f, 1.0f);
+            if (setup.ai_dnf >= 0) ws.pace.ai_dnf = setup.ai_dnf != 0;
+        } else {
+            ws.pace.ai_mode = sim::ai::AiMode::Original;
+            ws.pace.tier = sim::ai::AiTier::Exact;
+            ws.pace.ai_dnf = false;
+        }
         if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost;
         else if (setup.tire_wear >= 0) {
             ws.lan_wear = setup.tire_wear;
@@ -2877,9 +2897,10 @@ public:
         }
         const race::RaceFlow& flow = shown_flow();
         h.place = flow.place(target);
+        h.total_cars = int(cars.size());
         // The best lap's ghost while its lap runs: counted in Position, and its mark on the map (✔ 25-sound-cars: Position 2 and
         // the ghost's mark beside the player's).
-        if (target == 0 && !replaying_ && ghost_car()) h.place = place_with_ghost(h.place), h.cars.push_back({ghost_car()->position.x, ghost_car()->position.z});
+        if (target == 0 && !replaying_ && ghost_car()) h.place = place_with_ghost(h.place), h.total_cars += 1, h.cars.push_back({ghost_car()->position.x, ghost_car()->position.z});
         h.lap = flow.lap_shown(target), h.laps = setup_.laps;
         // (no lap count on a road section and on a course without a lap, 0x34C470 and COURSE +0x12, nor in a test that counts cones)
         {
@@ -3252,10 +3273,11 @@ public:
         // Ours: a custom camera with its mirror on, where the player put it, at its size: from the in-car view, looking back.
         race::ViewPose pit;
         const gt3r::race::CustomCamera* own = custom();
-        const bool mirror = mount_ == race::DriveCamera::kInCar ? !camera_.aside() : own && own->mirror;
+        const bool interior = mount_ == race::DriveCamera::kInterior;
+        const bool mirror = (mount_ == race::DriveCamera::kInCar || interior) ? !camera_.aside() : own && own->mirror;
         if (mirror && !world_->pit_camera(focus(), pit) && !finish_view() && !replaying_ && !demonstrating() && (!flow_.player_finished() || editing_) && !menu_scene_ && !watched_ && !start_camera_.active() && !opening_tv() && !look_back && !setup_.look_back) {
             race::ViewPose from = pose;
-            if (own) {
+            if (own || interior) {
                 const size_t f = std::min(focus(), cars.size() - 1);
                 from = camera_.pose(cars[f], world_->visual(f).body_matrix(cars[f]), world_->visual(f).mounts(), race::DriveCamera::kInCar, false);
             }
@@ -4510,6 +4532,7 @@ public:
                 if (chosen->tire_wear >= 0) setup_.tire_wear = chosen->tire_wear;
                 if (chosen->fuel_use >= 0) setup_.fuel_use = chosen->fuel_use;
                 if (chosen->ai_mode >= 0) setup_.ai_mode = chosen->ai_mode;
+                if (chosen->ai_tier >= 0) setup_.ai_tier = chosen->ai_tier;
                 if (chosen->ai_rubberband >= 0.0f) setup_.ai_rubberband = chosen->ai_rubberband;
                 if (chosen->ai_dnf >= 0) setup_.ai_dnf = chosen->ai_dnf;
                 if (!chosen->grid_slots.empty() && chosen->grid_slots.size() == setup_.opponents.size() + 1) setup_.grid_slots = chosen->grid_slots;
@@ -4797,6 +4820,7 @@ public:
         if (editor_) return gt3r::TouchLayout::None; // (the editor is tapped and dragged directly)
         if (export_) return gt3r::TouchLayout::None;  // (a video export: its panel is tapped to stop it)
         if (race_ && free_photo_ && !export_setup_) return gt3r::TouchLayout::Photo;
+        if (pit_open_ && pit_ && race_ && !race_->replaying()) return gt3r::TouchLayout::Menu;
         return !race_ ? gt3r::TouchLayout::None : playing() ? gt3r::TouchLayout::Driving : gt3r::TouchLayout::Menu;
     }
     bool touch_nitrous() const override { return playing() && race_->world().nitrous_share(0).has_value(); } // (its meter shown)
@@ -4805,7 +4829,7 @@ public:
         return {.ghost = race_->ghost_to_switch(), .line = race_->line_to_switch(), .ghost_off = race_->ghost_off(), .line_off = race_->line_off()};
     }
     // The pit stop menu's items, tapped over the driving controls (its look-round's open screen, the steering zone).
-    bool takes_touch(float x, float y) const override { return pit_open_ && pit_ && !race_->replaying() && RaceHud::movie_button_at(*pit_, x, y); }
+    bool takes_touch(float x, float y) const override { return false; }
     bool touch_top_row() const override { return race_ != nullptr; } // (its display's top corners under the menu layout's buttons)
     // A replay, a demonstration or a Prologue lesson's guide film watched: not a pause, a quick menu, the results or a replay
     // held still, which are used.
@@ -4998,16 +5022,60 @@ public:
             if (!result_ && !result_tried_) open_results(app);
             bool leave = false;
             if (result_) {
-                race_->board().follow(race_->flow());
-                if (m.vertical()) result_->key(m.vertical() < 0 ? 0x26 : 0x28);
-                if (prologue_license_ && license_page()) { // (its RETRY and EXIT side by side; a letter of the name taken back)
-                    if (m.horizontal()) result_->key(m.horizontal() < 0 ? 0x25 : 0x27);
-                    if (m.pressed(PadButton::Triangle)) result_->key(0x1B);
+                race::ResultBoard& board = race_->board();
+                board.follow(race_->flow());
+                const bool paged_results = !is_license(sequence_) && points_phase_ == 0 && board.rows().size() > 6;
+                const int max_offset = paged_results ? int(board.rows().size()) - 6 : 0;
+                auto goto_result_offset = [&](int next_off, bool animate_slot6) {
+                    result_page_ = std::clamp(next_off, 0, max_offset);
+                    result_page_timer_ = 0.0f;
+                    result_slot6_anim_ = animate_slot6 ? 0.0f : 1.0f;
+                    result_exit_ = false;
+                    board.touch();
+                };
+                if (paged_results) {
+                    if (result_rows_up_) result_page_timer_ += float(dt);
+                    result_slot6_anim_ = std::min(1.0f, result_slot6_anim_ + float(dt) / 0.35f);
+                    if (m.vertical() < 0 && result_page_ > 0) goto_result_offset(result_page_ - 1, false);
+                    else if (m.vertical() > 0 && result_page_ < max_offset) goto_result_offset(result_page_ + 1, true);
+                    else if (m.pressed(PadButton::Cross) && !online_) {
+                        if (result_page_ < max_offset) goto_result_offset(result_page_ + 1, true);
+                        else result_exit_ = true;
+                    }
+                } else {
+                    if (m.vertical()) result_->key(m.vertical() < 0 ? 0x26 : 0x28);
+                    if (prologue_license_ && license_page()) { // (its RETRY and EXIT side by side; a letter of the name taken back)
+                        if (m.horizontal()) result_->key(m.horizontal() < 0 ? 0x25 : 0x27);
+                        if (m.pressed(PadButton::Triangle)) result_->key(0x1B);
+                    }
+                    if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
                 }
-                if (m.pressed(PadButton::Cross) && !online_) result_->key(0x20);
-                result_->advance(float(dt));
+                // Wait until result.strb has actually brought the rows onto the screen (result_rows_up_),
+                // let the entrance settle for 0.8s, THEN hold the movie frame while scrolling so it never fades to black.
+                if (paged_results) {
+                    if (result_rows_up_) result_movie_age_ += float(dt);
+                    // Wait until row 6 itself has finished sliding/fading in (or 2.4s fallback after row 1),
+                    // so rows 4-6 NEVER freeze halfway through the entrance animation!
+                    if (result_row6_ready_) result_row6_settle_ += float(dt);
+                    const bool entrance_done = (result_row6_ready_ && result_row6_settle_ >= 0.45f) || (result_rows_up_ && result_movie_age_ >= 2.4f);
+                    if (!entrance_done) {
+                        result_->advance(float(dt));
+                    } else if (result_page_ >= max_offset && result_page_timer_ >= 2.8f) {
+                        result_->advance(float(dt));
+                        if (!online_) result_exit_ = true;
+                    }
+                    if (result_page_ < max_offset) {
+                        result_exit_ = false;
+                        if (entrance_done) {
+                            const float step_hold = (result_page_ == 0) ? 2.2f : 1.05f;
+                            if (result_page_timer_ >= step_hold) goto_result_offset(result_page_ + 1, true);
+                        }
+                    }
+                } else {
+                    result_->advance(float(dt));
+                }
                 // (an online race's page stays until the players leave it: the movie's own end starts it again)
-                if (online_ && result_exit_) result_exit_ = false, result_->restart(), race_->board().touch();
+                if (online_ && result_exit_) result_exit_ = false, result_->restart(), board.touch();
                 leave = result_exit_;
             } else {
                 leave = m.pressed(PadButton::Cross) && !online_;
@@ -5210,7 +5278,7 @@ public:
         const bool mine = !race_->watched() && !race_->replaying();
         player_input_ = input::read_player(app.input(), 0, wheel_, !mine ? input::Mode::Watch : directions_taken ? input::Mode::DriveNoDirections : input::Mode::Drive);
         if (mine && app.touch_camera()) player_input_.views |= input::RaceInput::kPlayView; // (the on-screen CAM, on every layout)
-        if (mine && app.touch_look_back()) player_input_.views |= input::RaceInput::kBackView; // (and REAR)
+        if (mine && (app.touch_look_back() || rear_zone_held(app))) player_input_.views |= input::RaceInput::kBackView; // (REAR button or adjustable touch zone)
         touch_look_ = mine && app.touch_look();
         if (touch_look_) player_input_.stick[2] = (*app.touch_look())[0], player_input_.stick[3] = (*app.touch_look())[1]; // (and the look around)
         if (mine && app.touch_action(gt3r::TouchAction::Ghost)) player_input_.special |= input::RaceInput::kGhost;
@@ -5310,6 +5378,7 @@ public:
                 ui.fill_round((ui.width() - w) / 2, 8, w, 20, 5, colors::kPanel);
                 ui.text_center(14, told, colors::kText);
             }
+            if (quick_grid_active()) render_quick_grid(ui);
             if (upload_question_.open()) upload_question_.render(ui);
             last_frame_ns_ = 0; // (the race's frame times count the race's frames only)
             return;
@@ -5337,6 +5406,7 @@ public:
                 const menu::GameSettings::Display& d = settings_.display;
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
                 hud_state_.show_position = d.position, hud_state_.show_meter = d.meter;
+                hud_state_.show_position_total = app.config().get("hud", "position_style").value_or("number") == "with_total";
                 // (Spec II keeps a copy of the transmission's setting in race_display_car_name: its pages have no such switch.)
                 hud_state_.show_car_name = d.car_name || (app.disc() && app.disc()->info().specii);
                 hud_state_.show_g_meter = d.g_meter;
@@ -5382,7 +5452,7 @@ public:
                 draw_overlay(ui);
             }
         }
-        result_rows_up_ = false;
+        result_rows_up_ = false; result_row6_ready_ = false;
         if (results_shown()) {
             if (result_ && hud_) {
                 // The rows' car icons (_EXT_CARICON<row + 1>) and the license trophies at their place among the movie's
@@ -5398,14 +5468,36 @@ public:
                                          if (e.name == "BRONZ" && license_page() && prologue_license_) draw_trophy(app, ui, e);
                                          if (e.name.rfind("_EXT_CARICON", 0) == 0) {
                                              if (e.opacity > 0) result_rows_up_ = true;
+                                             if (e.name == "_EXT_CARICON6" && e.opacity >= 0.98f) result_row6_ready_ = true;
                                              int row = std::atoi(e.name.c_str() + 12) - 1;
                                              // (a points page's row: the car whose name it shows)
                                              if (points_phase_ >= 2 && row >= 0 && size_t(row) < ranking_shown_.size()) row = int(ranking_shown_[size_t(row)]);
-                                             if (row >= 0 && size_t(row) < rows.size() && rows[size_t(row)].car >= 0) icons.push_back({size_t(rows[size_t(row)].car), e.x, e.y, e.opacity});
+                                             else if (points_phase_ == 0 && rows.size() > 6 && row >= 0 && row < 6) row += result_page_;
+                                             const int vis_slot = std::atoi(e.name.c_str() + 12) - 1;
+                                             const float s6_t = (vis_slot == 5 && !license_page() && points_phase_ == 0 && rows.size() > 6) ? std::clamp(result_slot6_anim_, 0.0f, 1.0f) : 1.0f;
+                                             const float s6_inv = 1.0f - s6_t;
+                                             const float s6_ease = 1.0f - s6_inv * s6_inv * s6_inv;
+                                             const float s6_dx = (1.0f - s6_ease) * 72.0f;
+                                             if (row >= 0 && size_t(row) < rows.size() && rows[size_t(row)].car >= 0) icons.push_back({size_t(rows[size_t(row)].car), e.x + s6_dx, e.y, e.opacity * s6_ease});
                                          }
                                      }
                                      race_->draw_icons(ui, RaceHud::canvas(), icons);
-                                 });
+                                 },
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_page_ : 0,
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ?
+                                     ((race_->board().player_row() >= result_page_ && race_->board().player_row() < result_page_ + 6) ? (race_->board().player_row() - result_page_) : -1) : -1,
+                                 (!license_page() && points_phase_ == 0 && rows.size() > 6) ? result_slot6_anim_ : 1.0f,
+                                 [&]() -> u8 {
+                                     if (license_page() || points_phase_ != 0) return 0;
+                                     u8 mask = 0;
+                                     const int base = rows.size() > 6 ? result_page_ : 0;
+                                     for (int k = 0; k < 6; ++k) {
+                                         const size_t idx = size_t(base + k);
+                                         if (idx < rows.size() && rows[idx].car >= 0 && race_->world().is_dnf_retired(size_t(rows[idx].car)))
+                                             mask |= u8(1u << k);
+                                     }
+                                     return mask;
+                                 }());
             }
             // The plain page only where the disc has no results movie: the frame the car finishes in, its movie is not open
             // yet (the next update opens it), and nothing is drawn in its place.
@@ -5417,13 +5509,18 @@ public:
             // The followed car's picture at the movie's CURRENTCAR_ICON, the course map at MAP_PANEL (❓ the rows'
             // two externals each are not drawn).
             std::vector<RaceHud::MovieExternal> ext;
-            hud_->draw_movie(*monitor_movie_, *monitor_, &ext);
+            hud_->draw_movie(*monitor_movie_, *monitor_, &ext, {}, 0, -1, 1.0f, 0, true);
             std::vector<RaceWorld::Icon> icons;
             for (const RaceHud::MovieExternal& e : ext) {
-                if (e.name == "CURRENTCAR_ICON") icons.push_back({race_->focused(), e.x, e.y, e.opacity, true});
+                if (e.name == "CURRENTCAR_ICON") {
+                    icons.push_back({race_->focused(), e.x, e.y, e.opacity, true});
+                    // Replace top-left yellow A-F sprite with the car's real starting grid number (1..32).
+                    const int gnum = race_->grid_place(race_->focused()) + 1;
+                    hud_->draw_position_tag(e.x - 62.0f, e.y - 36.0f, std::to_string(gnum), false, true, e.opacity, 0.88f);
+                }
                 // The gap strip's cars, the rows' paint chips.
                 if (e.name.rfind("CARPOS_", 0) == 0) {
-                    const size_t at = size_t(e.name.back() - 'A');
+                    const size_t at = size_t(monitor_scroll_) + size_t(e.name.back() - 'A');
                     if (at < race_->flow().order().size()) icons.push_back({race_->flow().order()[at], e.x, e.y, e.opacity});
                 }
                 // A row's sector bars (0x3D7930 "sector": the external's box cut in the lap's sections, each in its colour, a
@@ -5432,11 +5529,12 @@ public:
                 if (e.name == "sector" && !monitor_map_) {
                     const size_t row = size_t(std::clamp(int(std::lround((e.y - 200) / 32)), 0, 5));
                     const int n = race_->sections();
-                    if (row < race_->flow().order().size() && n > 0)
+                    const size_t ord_row = size_t(monitor_scroll_) + row;
+                    if (ord_row < race_->flow().order().size() && n > 0)
                         for (const race::StrobeMovie::External& x : monitor_movie_->externals)
                             if (x.name == "sector") {
                                 using gt3r::ee::F;
-                                const size_t car = race_->flow().order()[row];
+                                const size_t car = race_->flow().order()[ord_row];
                                 const float x0 = e.x + x.x0 * e.scale, y0 = e.y + x.y0 * e.scale, y1 = e.y + x.y1 * e.scale;
                                 const F w = F(x.x1 * e.scale) - F(x.x0 * e.scale), nf = gt3r::ee::int_to_f(n), step = w / nf;
                                 const int now = race_->car_section(car);
@@ -5453,7 +5551,17 @@ public:
                 }
                 if (e.name == "chip") {
                     const size_t row = size_t(std::clamp(int(std::lround((e.y - 189) / 32)), 0, 5));
-                    if (row < race_->flow().order().size()) hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(race_->flow().order()[row]));
+                    const size_t ord_row = size_t(monitor_scroll_) + row;
+                    if (ord_row < race_->flow().order().size()) {
+                        const size_t car = race_->flow().order()[ord_row];
+                        hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(car));
+                        const bool is_dnf = race_->world().is_dnf_retired(car);
+                        // The movie's baked 1..6 are gone (load_monitor_movie): 1..32 / DNF where they were.
+                        hud_->draw_position_tag(e.x + monitor_pos_dx_, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity, 0.95f);
+                        // Replace hidden A-F grid letter next to the car name with its real starting grid number (1..32), spaced cleanly for 2 digits.
+                        const int gnum = race_->grid_place(car) + 1;
+                        hud_->draw_position_tag(e.x + 174.0f, e.y, std::to_string(gnum), false, car == race_->focused(), e.opacity * 0.92f, 0.62f);
+                    }
                 }
                 if (e.name == "TIRE_PANEL") { // (the pit panel's cover, its 80 frames: the external "tire", the diagram and the gauge on it)
                     for (const race::StrobeMovie::External& x : monitor_movie_->externals)
@@ -5475,7 +5583,9 @@ public:
             if (!icons.empty()) race_->draw_icons(ui, RaceHud::canvas(), icons);
             hud_->draw_strip(hud_->word("RaceMonitorToolTip1"));
         }
-        if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) hud_->draw_movie(*pit_movie_, *pit_);
+        if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) {
+            hud_->draw_movie(*pit_movie_, *pit_);
+        }
         if (online_) {
             const bool host = gt3r::net::online().is_host();
             if (online_left_) online_ui_.draw_left(ui, *online_, host);
@@ -5648,8 +5758,14 @@ private:
     bool load_monitor_movie(App& app) {
         if (!monitor_movie_) {
             try {
-                if (const std::optional<Bytes> file = app.vfs()->read("menu/common/racemonitor.strb"); file && race::StrobeMovie::is_movie(*file))
-                    monitor_movie_ = std::make_shared<const race::StrobeMovie>(race::StrobeMovie::parse(*file));
+                if (const std::optional<Bytes> file = app.vfs()->read("menu/common/racemonitor.strb"); file && race::StrobeMovie::is_movie(*file)) {
+                    auto movie = std::make_shared<race::StrobeMovie>(race::StrobeMovie::parse(*file));
+                    // The Pos. column's baked 1..6 come out here; the rows draw 1..32 / DNF there.
+                    const race::MonitorPosStrip pos = race::strip_monitor_pos(movie);
+                    monitor_pos_dx_ = pos.dx;
+                    if (pos.rows != 0x3F) LOG_WARN("Race monitor: Pos. digits: %d removed, rows %02x; left:%s", pos.removed, pos.rows, pos.left.c_str());
+                    monitor_movie_ = std::move(movie);
+                }
             } catch (const std::exception& e) {
                 LOG_WARN("Race monitor: %s", e.what());
             }
@@ -5667,7 +5783,8 @@ private:
         // A car's letter: its place on the grid (A the front; GRID sprites' frames 1 .. 6).
         auto letter = [&](size_t car) { return std::clamp(race_->grid_place(car), 0, 5) + 1; };
         text("CURRENTCAR", race_->car_short_name(me));
-        m.call("CURRENTCARGRID", "gotoAndStop", {V::number(letter(me))});
+        (void)letter;
+        m.set("CURRENTCARGRID", "_visible", V::boolean(false)); // replaced by starting grid number (1..32)
         {
             const s64 t = std::max<s64>(0, f.time_ms()) / 1000;
             char b[32];
@@ -5689,9 +5806,18 @@ private:
         }
         fill_pace(m);
         const std::vector<size_t>& order = f.order();
+        // Native 1-row-at-a-time sliding window (P1..P32) tracking the focused car.
+        int me_idx = 0;
+        for (size_t i = 0; i < order.size(); ++i)
+            if (order[i] == me) { me_idx = int(i); break; }
+        const int max_scroll = std::max(0, int(order.size()) - 6);
+        if (me_idx < monitor_scroll_) monitor_scroll_ = me_idx;
+        else if (me_idx > monitor_scroll_ + 5) monitor_scroll_ = me_idx - 5;
+        monitor_scroll_ = std::clamp(monitor_scroll_, 0, max_scroll);
         for (int r = 1; r <= 6; ++r) {
             const std::string bar = "BAR" + std::to_string(r);
-            const bool has = size_t(r - 1) < order.size();
+            const size_t ord_idx = size_t(monitor_scroll_ + r - 1);
+            const bool has = ord_idx < order.size();
             show(bar, true); // (a row without a car stays, blank: the original's one-car Practice)
             if (!has) {
                 for (const char* part : {".NAME", ".TIME", ".DIFF"}) text(bar + part, "");
@@ -5699,8 +5825,9 @@ private:
                 m.call(bar, "gotoAndStop", {V::number(1)});
                 continue;
             }
-            show(bar + ".GRID", true);
-            const size_t car = order[size_t(r - 1)];
+            // Hide legacy A-F grid sprite on left list (replaced by crisp 1..32 italic position numbers).
+            show(bar + ".GRID", false);
+            const size_t car = order[ord_idx];
             text(bar + ".NAME", race_->car_short_name(car));
             const s64 last = f.car(car).last_lap_ms;
             const s64 best = f.car(car).best_lap_ms;
@@ -5708,7 +5835,7 @@ private:
             // while BARn.BEST shows the car's best lap time (0x3DAD04: 0x35E3F0).
             text(bar + ".TIME", last > 0 ? race::format_lap_time(last) : "--'--.---");
             const s64 gap = race_->gap_ms(car);
-            text(bar + ".DIFF", r == 1 || gap < 0 ? "" : race::format_lap_time(gap));
+            text(bar + ".DIFF", ord_idx == 0 || gap < 0 ? "" : race::format_lap_time(gap));
             m.call(bar + ".GRID", "gotoAndStop", {V::number(letter(car))});
             m.call(bar, "gotoAndStop", {V::number(car == me ? 2 : 1)}); // (the followed car's row lit: 0x3DAF60, the monitor's +0x64)
             // L, P, Best (0x3DA7C8; under the map's panel, seen with Show Map): the lap (0x343B50: the crossings, at least 1, one less once
@@ -5775,20 +5902,23 @@ private:
         auto spacing = [](float d) { return std::clamp((d - 20.0f) * 0.0125f, 0.0f, 1.0f) * 38.0f + 20.0f; };
         for (char c = 'A'; c <= 'F'; ++c) m.set(std::string("CARPOS_") + c, "_visible", V::boolean(false));
         for (int g = 1; g <= 5; ++g) m.set("GAP" + std::to_string(g), "_visible", V::boolean(false));
+        const size_t base = size_t(std::max(0, monitor_scroll_));
+        const size_t count = base < order.size() ? std::min<size_t>(6, order.size() - base) : 0;
         float sum = 0;
-        for (size_t k = 1; k < order.size() && k < 6; ++k) sum += spacing(progress(order[k - 1]) - progress(order[k]));
+        for (size_t k = 1; k < count; ++k) sum += spacing(progress(order[base + k - 1]) - progress(order[base + k]));
         float x = (640.0f - sum) * 0.5f + 20.0f, prev_x = x;
-        for (size_t k = 0; k < order.size() && k < 6; ++k) {
-            const size_t car = order[k];
+        for (size_t k = 0; k < count; ++k) {
+            const size_t car = order[base + k];
             float d = 0;
-            if (k > 0) d = progress(order[k - 1]) - progress(car), x += spacing(d);
+            if (k > 0) d = progress(order[base + k - 1]) - progress(car), x += spacing(d);
             const int g = std::clamp(race_->grid_place(car), 0, 5);
             const std::string pos = std::string("CARPOS_") + char('A' + k); // (the strip's k-th place; its letter the car's)
             m.set(pos, "_x", V::number(x));
             m.set(pos, "_visible", V::boolean(true));
-            m.call(pos + ".GRID", "gotoAndStop", {V::number(car == me ? 2 * g + 2 : 2 * g + 1)});
+            (void)g;
+            m.set(pos + ".GRID", "_visible", V::boolean(false)); // hide A-F letters on bottom gap strip
             // The pace-up mark (0x3DC2AC): the car gaining on the one ahead of it (0x3FA508).
-            m.set(pos + ".PACEUP_MARK", "_visible", V::boolean(k > 0 && race_->pace_up(car, order[k - 1])));
+            m.set(pos + ".PACEUP_MARK", "_visible", V::boolean(k > 0 && race_->pace_up(car, order[base + k - 1])));
             if (k > 0) {
                 const std::string gap = "GAP" + std::to_string(k);
                 std::string t;
@@ -5822,6 +5952,35 @@ private:
         int feed = 1, bspec = 0;               // +0xF8, +0xFC
     };
 
+    static bool rear_zone_held(App& app) {
+        const auto on = app.config().get("touch", "rear_zone_on");
+        if (!on || (*on != "1" && *on != "on" && *on != "true")) return false;
+        const float rw = std::clamp(std::strtof(app.config().get("touch", "rear_zone_w").value_or("0.36").c_str(), nullptr), 0.10f, 1.00f);
+        const float rh = std::clamp(std::strtof(app.config().get("touch", "rear_zone_h").value_or("0.18").c_str(), nullptr), 0.06f, 0.60f);
+        const float rx = std::clamp(std::strtof(app.config().get("touch", "rear_zone_x").value_or("0.50").c_str(), nullptr), rw * 0.5f, 1.0f - rw * 0.5f);
+        const float ry = std::clamp(std::strtof(app.config().get("touch", "rear_zone_y").value_or("0.10").c_str(), nullptr), rh * 0.5f, 1.0f - rh * 0.5f);
+        const float x0 = rx - rw * 0.5f, x1 = rx + rw * 0.5f;
+        const float y0 = ry - rh * 0.5f, y1 = ry + rh * 0.5f;
+        int n_dev = 0;
+        if (SDL_TouchID* devs = SDL_GetTouchDevices(&n_dev)) {
+            bool hit = false;
+            for (int d = 0; d < n_dev && !hit; ++d) {
+                int n_f = 0;
+                if (SDL_Finger** fingers = SDL_GetTouchFingers(devs[d], &n_f)) {
+                    for (int f = 0; f < n_f; ++f) {
+                        if (fingers[f] && fingers[f]->x >= x0 && fingers[f]->x <= x1 && fingers[f]->y >= y0 && fingers[f]->y <= y1) {
+                            hit = true; break;
+                        }
+                    }
+                    SDL_free(fingers);
+                }
+            }
+            SDL_free(devs);
+            if (hit) return true;
+        }
+        return false;
+    }
+
     bool update_pit_menu(App& app, const MenuInput& m, double dt) {
         // (No menu while a replay or a recorded race plays: a replay's race has no pit menu object, RaceArcade::vf38 0x3870E8 in
         // modes 2 and 3; the recording's own choice is taken.)
@@ -5840,9 +5999,42 @@ private:
         if (m.vertical()) key(m.vertical() < 0 ? 0x26 : 0x28);
         if (m.horizontal()) key(m.horizontal() < 0 ? 0x25 : 0x27);
         if (m.pressed(PadButton::Cross)) key(0x20);
-        if (RaceHud::point_movie(app, *pit_)) touched = true;
+        bool bar_hit = false;
+        for (const gt3r::PointerInput::Action& a : app.pointer()) {
+            if (a.kind != gt3r::PointerInput::Action::Kind::Click) continue;
+            for (size_t i = 0; i < 5; ++i) {
+                if (pit_btn_rects_[i].contains(a.x, a.y)) {
+                    static constexpr int kCodes[5] = {0x26, 0x28, 0x25, 0x27, 0x20}; // Up, Down, Left, Right, OK
+                    key(kCodes[i]);
+                    bar_hit = true;
+                    break;
+                }
+            }
+        }
+        if (!bar_hit && RaceHud::point_movie(app, *pit_)) touched = true;
         if (touched && !pit_touched_) world.pit_wait(0), pit_touched_ = true;
         return pit_open_;
+    }
+
+    void render_pit_touch_bar(Ui& ui) {
+        static constexpr const char* kLabels[5] = {"UP", "DOWN", "<", ">", "OK"};
+        static constexpr float kWidths[5] = {44.0f, 54.0f, 42.0f, 42.0f, 56.0f};
+        const float gap = 6.0f;
+        const float h = 28.0f;
+        float total_w = gap * 4.0f;
+        for (float w : kWidths) total_w += w;
+        float x = (ui.width() - total_w) * 0.5f;
+        const float y = Ui::kHeight - 46.0f;
+        ui.fill_round(x - 6.0f, y - 4.0f, total_w + 12.0f, h + 8.0f, 7.0f, Color{16, 20, 28, 215});
+        for (size_t i = 0; i < 5; ++i) {
+            const float w = kWidths[i];
+            pit_btn_rects_[i] = {x, y, w, h};
+            const Color bg = (i == 4) ? Color{210, 145, 32, 235} : Color{46, 54, 68, 230};
+            ui.fill_round(x, y, w, h, 5.0f, bg);
+            const float tw = Ui::text_width(kLabels[i]);
+            ui.text(x + (w - tw) * 0.5f, y + 9.0f, kLabels[i], Color{250, 250, 250, 255});
+            x += w + gap;
+        }
     }
 
     void open_pit_menu(App& app, const RaceWorld::PitOffer& offer) {
@@ -5856,28 +6048,34 @@ private:
         }
         RaceWorld& world = race_->world();
         pit_choice_ = PitChoice{};
-        pit_choice_.tires = offer.tires, pit_choice_.fuel = offer.fuel;
+        const bool custom_race = (sequence_ == "single_race" || sequence_.empty());
+        pit_choice_.tires = custom_race ? true : offer.tires;
+        pit_choice_.fuel = custom_race ? true : offer.fuel;
         for (int a = 0; a < 2; ++a) {
             std::vector<int>& kinds = pit_choice_.kinds[size_t(a)];
             kinds = world.pit_tire_kinds(0, a);
             const int own = world.fitted_tire(0, a);
             // A Gran Turismo mode race offers the kinds the garage's car has (0x4078D0), and the fitted one.
-            if (menus_ && sequence_ != "single_race" && !sequence_.empty())
+            if (menus_ && !custom_race)
                 if (const int at = menus_->game().race.garage_slot; at >= 0 && size_t(at) < menus_->game().garage.size() && menus_->game().garage[size_t(at)].record) {
                     const menu::CarRecord& car = *menus_->game().garage[size_t(at)].record;
                     // (the tires' owned bits: 0x43F270's for types 0x19 / 0x1A, by the release)
                     const int from = menu::parts_owned_from(a == 0 ? 25 : 26, race_->release() == sim::Release::Japan);
                     std::erase_if(kinds, [&](int k) { return k != own && !car.owned(from + k); });
                 }
+            if (custom_race && kinds.empty()) kinds = {6, 7, 8, 9, 10}; // Racing Super Hard..Super Soft fallback
             const auto at = std::find(kinds.begin(), kinds.end(), own);
-            pit_choice_.tire[size_t(a)] = offer.tires && at != kinds.end() ? int(at - kinds.begin()) : int(kinds.size());
+            pit_choice_.tire[size_t(a)] = pit_choice_.tires && at != kinds.end() ? int(at - kinds.begin()) : int(kinds.size());
         }
-        pit_choice_.feed = offer.fuel ? 1 : 0;
-        pit_choice_.bspec = offer.bspec ? 1 : 0;
-        // (SCPS-17001 v1.05: no driving mode at the pit, its menu has no such item and its program no command to change it)
-        if (race_->release() == sim::Release::Japan) pit_choice_.mode = false;
+        pit_choice_.feed = pit_choice_.fuel ? 1 : 0;
+        pit_choice_.bspec = (custom_race && spectator_) ? 1 : (offer.bspec ? 1 : 0);
+        // In Custom Race (single_race or empty sequence), always allow switching A-Spec/B-Spec mode, tires, and fuel.
+        if (custom_race) pit_choice_.mode = !setup_.auto_drive;
+        else if (race_->release() == sim::Release::Japan) pit_choice_.mode = false;
         pit_open_ = true, pit_touched_ = false;
-        LOG_INFO("Drive: the pit stop menu at %.1f s (tires %d, fuel %d)", double(race_->flow().time_ms()) / 1000, int(offer.tires), int(offer.fuel));
+        LOG_INFO("Drive: pit menu at %.1f s (custom=%d, movie=%d, tires=%d[%zu], fuel=%d, mode=%d)",
+                 double(race_->flow().time_ms()) / 1000, int(custom_race), int(pit_movie_ != nullptr),
+                 int(pit_choice_.tires), pit_choice_.kinds[0].size(), int(pit_choice_.fuel), int(pit_choice_.mode));
         if (!pit_movie_) return;
         // A row by its name (DEFAULTVAL, NITEM, ITEM) or its number from the top, 0 .. 3 (RETURNVAL).
         auto kind_of = [](const std::string& n) { return n == "FTIRE" || n == "0" ? 0 : n == "RTIRE" || n == "1" ? 1 : n == "FEED" || n == "2" ? 2 : 3; };
@@ -6715,6 +6913,8 @@ private:
         race_->stand(guide, is_license(sequence_) && !prologue_hud_ ? license_code() : std::string());
         guide_page_ = guide, guide_told_ = false;
         quick_ = true, option_ = false, spectator_ = false, paused_ = false;
+        grid_scroll_ready_ = false;
+        grid_pos_patched_ = false;
         if (refill) fill_quick_work(can_replay);
         else menu::quick_work(menus_->game()).set("canReplay", can_replay);
         menu::quick_work(menus_->game()).set("dispGuidePage", guide ? 1 : 0); // (Prologue's lesson: its guide film's page)
@@ -6750,6 +6950,8 @@ private:
             row.car = race_->entry(i).label, row.paint = int(race_->entry(i).paint);
             row.tire = q.tire;
         }
+        w.visible_slots.clear();
+        w.visible_player_slot = -1;
         w.set("numberOfEntries", s32(n));
         w.set("playerGridNumber", places[0]);
         w.set("canReplay", can_replay);
@@ -7135,6 +7337,7 @@ private:
     void update_quick(App& app, const MenuInput& m, double dt) {
         ask_best_lap(app);
         if (upload_question_.open()) return upload_question_.update(app); // (the menus wait; its button is not theirs)
+        if (quick_grid_active()) update_quick_grid(app, m, dt);
         try {
             // The Options (app/options_tiles.h): Screen and Settings ask, OK opens ours over the race.
             options_tiles_.tidy(*menus_);
@@ -7786,6 +7989,7 @@ private:
 
     void open_results(App& app) {
         result_tried_ = true, result_exit_ = false, points_phase_ = 0, ranking_shown_.clear();
+        result_page_ = 0, result_page_timer_ = 0.0f, result_slot6_anim_ = 1.0f, result_movie_age_ = 0.0f, result_row6_settle_ = 0.0f, result_row6_ready_ = false;
         trophy_kind_ = -1, inset_shown_ = true;
         entered_name_.clear();
         const bool ahead = results_read_.valid();
@@ -7829,7 +8033,9 @@ private:
             for (char& c : n) c = char(std::toupper(static_cast<unsigned char>(c)));
             race::ResultBoard& board = race_->board();
             const int i = args.empty() ? -1 : int(args[0].to_number());
-            const race::ResultBoard::Row* row = i >= 0 && size_t(i) < board.rows().size() ? &board.rows()[size_t(i)] : nullptr;
+            const int page_base = (points_phase_ == 0 && board.rows().size() > 6) ? result_page_ : 0;
+            const int row_idx = i >= 0 ? page_base + i : -1;
+            const race::ResultBoard::Row* row = row_idx >= 0 && size_t(row_idx) < board.rows().size() ? &board.rows()[size_t(row_idx)] : nullptr;
             // A championship's points pages (result.strb from frame 31; docs/formats/strobe.md): Drivers Point, each row's
             // points for its place (getPoint("R1") .. "R6": "+10 pt"); past the first race (isStage1) the Point Ranking,
             // the rows in order of the points so far with this race's added ("20 pt" in the time's place).
@@ -7893,8 +8099,14 @@ private:
             }
             // (docs/formats/race_flow.md "The results": the program's callbacks over its rows.)
             if (n == "CB_ISVISIBLE") return V::boolean(row != nullptr);
-            if (n == "CB_STABLE") return V::boolean(row && board.take_changed(size_t(i)));
-            if (n == "CB_PLAYERRANK") return V::number(board.player_row());
+            if (n == "CB_STABLE") return V::boolean(row && board.take_changed(size_t(row_idx)));
+            if (n == "CB_PLAYERRANK") {
+                if (points_phase_ == 0 && board.rows().size() > 6) {
+                    const int pr = board.player_row();
+                    return V::number((pr >= page_base && pr < page_base + 6) ? (pr - page_base) : -1);
+                }
+                return V::number(board.player_row());
+            }
             if (n == "CB_GETNAME") return V::string(row && row->car >= 0 ? race_->car_short_name(size_t(row->car)) : std::string());
             if (n == "CB_GETTIME") return V::string(row ? row->time : std::string());
             if (n == "CB_ENABLEEXIT") return V::number(1);
@@ -8212,6 +8424,236 @@ private:
         ui.text_right(ui.width() - 8, Ui::kHeight - 13, race_->car_name(0), colors::kDim);
     }
 
+    // ---- Native center-table scrollable starting grid (Opsi C, active only when car_count() > 6) ----
+    // Drives GT4's own 6-row center Single Race table via QuickWork::visible_slots & visible_player_slot.
+    // Replays the disc menu's native staggered slide-in animation on scroll/jump.
+    enum class GridStickyMode : u8 { Directional = 0, AlwaysBottom = 1 };
+    // Change this single constant during playtesting to switch between Directional (top/bottom) and AlwaysBottom (slot 6).
+    static constexpr GridStickyMode kGridStickyMode = GridStickyMode::Directional;
+    static constexpr int kGridVisibleRows = 6;
+
+    bool quick_grid_active() const {
+        return quick_ && race_ && race_->car_count() > size_t(kGridVisibleRows) && !option_ && !paused_ && !spectator_ && !upload_question_.open() &&
+               menus_ && menus_->fade_cover() <= 0.01f;
+    }
+
+    void sync_quick_grid() {
+        if (!race_ || !menus_) return;
+        const size_t n = race_->car_count();
+        if (grid_scroll_ready_ && grid_order_.size() == n) return;
+        grid_order_.resize(n);
+        for (size_t i = 0; i < n; ++i) grid_order_[i] = int(i);
+        std::sort(grid_order_.begin(), grid_order_.end(), [&](int a, int b) {
+            const int pa = race_->entry(size_t(a)).grid_place;
+            const int pb = race_->entry(size_t(b)).grid_place;
+            return pa != pb ? pa < pb : a < b;
+        });
+        grid_player_slot_ = 0;
+        for (size_t pos = 0; pos < n; ++pos) {
+            if (grid_order_[pos] == 0) {
+                grid_player_slot_ = int(pos);
+                break;
+            }
+        }
+        grid_scroll_ready_ = true;
+        grid_scroll_ = std::clamp(grid_player_slot_ - 2, 0, std::max(0, int(n) - kGridVisibleRows));
+        apply_quick_grid_window(false);
+    }
+
+    void apply_quick_grid_window(bool restart_page) {
+        if (!menus_ || !race_) return;
+        const int n = int(grid_order_.size());
+        if (n <= kGridVisibleRows) return;
+        menu::QuickWork& w = menu::quick_work(menus_->game());
+        w.visible_slots.assign(kGridVisibleRows, 0);
+        grid_visible_pos_.fill(0);
+
+        // Pure consecutive 6-row window (no sticky player row; Circle jumps straight back to the player).
+        grid_sticky_slot_ = -1;
+        s32 player_vis = -1;
+        for (int r = 0; r < kGridVisibleRows; ++r) {
+            const int slot = std::clamp(grid_scroll_ + r, 0, n - 1);
+            w.visible_slots[size_t(r)] = s32(slot);
+            grid_visible_pos_[size_t(r)] = slot;
+            if (slot == grid_player_slot_) player_vis = s32(r);
+        }
+        w.visible_player_slot = player_vis;
+        if (restart_page) {
+            try {
+                menus_->start_project(menu::quick_project(sequence_));
+                grid_pos_patched_ = false;
+            } catch (const std::exception& e) {
+                menus_->note(std::string("grid scroll stopped: ") + e.what());
+            }
+        }
+    }
+
+    void grid_scroll_to(int pos) {
+        const int n = int(grid_order_.size());
+        const int max_top = std::max(0, n - kGridVisibleRows);
+        const int next = std::clamp(pos, 0, max_top);
+        if (next != grid_scroll_) {
+            grid_scroll_ = next;
+            apply_quick_grid_window(true);
+        }
+    }
+
+    void grid_scroll_by(int delta) { grid_scroll_to(grid_scroll_ + delta); }
+
+    void grid_scroll_to_player() {
+        grid_scroll_to(grid_player_slot_ - 2);
+    }
+
+    // Center GT4 Single Race table region in UI coordinates (mapped from the 640x480 disc menu).
+    gt3r::UiRect native_grid_rect(float ui_w) const {
+        const float scale = float(Ui::kHeight) / 480.0f;
+        const float ox = (ui_w - 640.0f * scale) * 0.5f;
+        return {ox + 72.0f * scale, 108.0f * scale, 496.0f * scale, 232.0f * scale};
+    }
+
+    void update_quick_grid(App& app, const MenuInput& m, double dt) {
+        sync_quick_grid();
+        if (grid_tap_timer_ > 0.0f) grid_tap_timer_ = std::max(0.0f, grid_tap_timer_ - float(dt));
+
+        // PS buttons (Triangle stays untouched as Back/Cancel in the menu runtime).
+        if (m.pressed(PadButton::Up)) grid_scroll_by(-1);
+        if (m.pressed(PadButton::Down)) grid_scroll_by(1);
+        if (m.pressed(PadButton::Square)) grid_scroll_to(0);       // Square = Top (P1)
+        if (m.pressed(PadButton::Circle)) grid_scroll_to_player(); // Circle = back to player position
+
+        // Touchscreen & pointer inputs directly over the native center grid table.
+        using Kind = gt3r::PointerInput::Action::Kind;
+        for (const gt3r::PointerInput::Action& a : app.pointer()) {
+            if (a.kind == Kind::Wheel && grid_panel_rect_.contains(a.x, a.y)) {
+                const int step = a.wheel > 0 ? -1 : a.wheel < 0 ? 1 : 0;
+                if (step != 0) grid_scroll_by(step);
+            } else if (a.kind == Kind::Drag && grid_panel_rect_.contains(a.sx, a.sy)) {
+                if (!grid_dragging_) {
+                    grid_dragging_ = true;
+                    grid_drag_last_y_ = a.sy;
+                    grid_drag_accum_ = 0.0f;
+                }
+                grid_drag_accum_ += (a.y - grid_drag_last_y_);
+                grid_drag_last_y_ = a.y;
+                // Swipe up (negative dy) scrolls down toward higher P numbers.
+                while (grid_drag_accum_ <= -24.0f) {
+                    grid_scroll_by(1);
+                    grid_drag_accum_ += 24.0f;
+                }
+                while (grid_drag_accum_ >= 24.0f) {
+                    grid_scroll_by(-1);
+                    grid_drag_accum_ -= 24.0f;
+                }
+            } else if (a.kind == Kind::DragEnd) {
+                grid_dragging_ = false;
+                grid_drag_accum_ = 0.0f;
+            } else if (a.kind == Kind::Click) {
+                if (grid_sticky_active_ && grid_sticky_rect_.contains(a.x, a.y)) {
+                    grid_scroll_to_player();
+                    grid_tap_timer_ = 0.0f;
+                } else if (grid_panel_rect_.contains(a.x, a.y)) {
+                    if (grid_tap_timer_ > 0.0f) {
+                        grid_scroll_to(0); // Double tap on center grid = Top (P1)
+                        grid_tap_timer_ = 0.0f;
+                    } else {
+                        grid_tap_timer_ = 0.32f;
+                    }
+                }
+            }
+        }
+    }
+
+    // Mutates GT4's OWN native italic Pos. TextFace widgets (1..6 -> actual grid numbers 1..32).
+    // Draws ZERO overlay boxes or badges — 100% native font, color, italic style, and centering!
+    void patch_native_grid_pos_digits() {
+        if (!menus_ || grid_pos_patched_) return;
+        struct Found {
+            std::shared_ptr<menu::LiveWidget> w;
+            int digit = 0;
+            bool named = false;
+            std::string path;
+        };
+        std::vector<Found> named_hits;
+        std::vector<Found> all_hits;
+        auto has_pos_hint = [](const std::string& s) {
+            return s.find("Pos") != std::string::npos || s.find("pos") != std::string::npos ||
+                   s.find("Num") != std::string::npos || s.find("num") != std::string::npos ||
+                   s.find("Rank") != std::string::npos || s.find("rank") != std::string::npos ||
+                   s.find("Order") != std::string::npos || s.find("order") != std::string::npos ||
+                   s.find("Grid") != std::string::npos || s.find("grid") != std::string::npos ||
+                   s.find("No") != std::string::npos || s.find("Row") != std::string::npos ||
+                   s.find("Entry") != std::string::npos || s.find("Order") != std::string::npos;
+        };
+        const std::function<void(const std::shared_ptr<menu::LiveWidget>&, const std::string&)> scan =
+            [&](const std::shared_ptr<menu::LiveWidget>& w, const std::string& parent_path) {
+                if (!w) return;
+                const std::string path = parent_path.empty() ? w->name : (parent_path + "/" + w->name);
+                if (w->is("TextFace")) {
+                    const std::string t = w->get("text").to_string();
+                    if (t.size() == 1 && t[0] >= '1' && t[0] <= '6') {
+                        const int d = int(t[0] - '1');
+                        const bool named = has_pos_hint(path);
+                        Found f{w, d, named, path};
+                        all_hits.push_back(f);
+                        if (named) named_hits.push_back(f);
+                    }
+                }
+                for (const std::shared_ptr<menu::LiveWidget>& c : w->children) scan(c, path);
+            };
+        for (const std::shared_ptr<menu::LiveWidget>& page : menus_->open_pages()) scan(page, "");
+
+        // Prefer path-named hits; if empty, check if all_hits contains a clean 1..6 set (6 distinct digits).
+        std::vector<Found>* chosen = nullptr;
+        if (!named_hits.empty()) {
+            chosen = &named_hits;
+        } else if (all_hits.size() >= 6) {
+            int seen_mask = 0;
+            for (const Found& f : all_hits) seen_mask |= (1 << f.digit);
+            if (seen_mask == 0x3F) chosen = &all_hits;
+        }
+        if (!chosen || chosen->empty()) {
+            static bool logged_miss = false;
+            if (!logged_miss) {
+                logged_miss = true;
+                LOG_WARN("Quick grid: native italic Pos. TextFace 1..6 not matched yet (all_hits=%zu); check if ImageFace sprite.", all_hits.size());
+            }
+            return;
+        }
+        for (const Found& f : *chosen) {
+            if (f.digit < 0 || f.digit >= kGridVisibleRows) continue;
+            const int actual = grid_visible_pos_[size_t(f.digit)] + 1;
+            f.w->set_property("text", script::Value::string(std::to_string(actual)));
+            // Keep 2-digit numbers (10..32) crisp and centered inside the native italic Pos. cell.
+            f.w->set_property("scale_x", script::Value::number(actual >= 10 ? 0.78f : 1.0f));
+        }
+        grid_pos_patched_ = true;
+    }
+
+    void render_quick_grid(Ui& ui) {
+        sync_quick_grid();
+        const int n = int(grid_order_.size());
+        if (n <= kGridVisibleRows) return;
+        grid_panel_rect_ = native_grid_rect(ui.width());
+        grid_sticky_active_ = false;
+        grid_sticky_rect_ = {};
+        patch_native_grid_pos_digits();
+    }
+
+    std::vector<int> grid_order_;
+    std::array<int, kGridVisibleRows> grid_visible_pos_{};
+    int grid_player_slot_ = 0;
+    int grid_scroll_ = 0;
+    int grid_sticky_slot_ = -1;
+    bool grid_scroll_ready_ = false;
+    bool grid_pos_patched_ = false;
+    float grid_tap_timer_ = 0.0f;
+    bool grid_dragging_ = false;
+    float grid_drag_last_y_ = 0.0f;
+    float grid_drag_accum_ = 0.0f;
+    gt3r::UiRect grid_panel_rect_{};
+    bool grid_sticky_active_ = false;
+    gt3r::UiRect grid_sticky_rect_{};
+
     Setup setup_;
     std::vector<db::CarEntry> cars_;
     std::vector<db::CourseEntry> courses_;
@@ -8262,7 +8704,10 @@ private:
     std::unique_ptr<race::StrobePlayer> pit_; // the PIT STOP menu
     PitChoice pit_choice_;
     bool pit_open_ = false, pit_touched_ = false;
+    std::array<gt3r::UiRect, 5> pit_btn_rects_{};
     std::unique_ptr<race::StrobePlayer> monitor_; // B-spec's Race Monitor, while it is up
+    float monitor_pos_dx_ = -30.0f;               // the Pos. column from a row's paint chip (strip_monitor_pos)
+    int monitor_scroll_ = 0;                      // B-spec Race Monitor 1-row sliding window start (0..N-6)
     int monitor_speed_ = 1;                       // its view speed (the monitor's +0x74): the race's steps a frame while it is up
     bool monitor_map_ = true;                     // the course map shown (the monitor's +0x70: MAP_PANEL), else the rows' L / P / Best
     std::vector<s64> monitor_lap_, monitor_best_; // each car's lap and best as the rows last saw them (+0xE8, +0x100 by car)
@@ -8317,7 +8762,13 @@ private:
     std::string entered_name_;      // the name entered on Prologue's results page
     RaceHud::MovieExternal inset_{"_EXT", 320, 240, 640.0f / 300.0f, 1};
     bool inset_shown_ = true;
-    bool result_rows_up_ = false; // the results page's rows were on the picture last frame (its car icons shown)
+    bool result_rows_up_ = false;
+    int result_page_ = 0;
+    float result_page_timer_ = 0.0f;
+    float result_slot6_anim_ = 1.0f;
+    float result_movie_age_ = 0.0f;
+    float result_row6_settle_ = 0.0f;
+    bool result_row6_ready_ = false; // the results page's rows were on the picture last frame (its car icons shown)
     // A passed license test's trophy (race/trophy.mdl in the movie's TropyPanel, 0x3E0FF8).
     std::unique_ptr<render::GpuModel> trophy_;
     int trophy_kind_ = -1;

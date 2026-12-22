@@ -434,7 +434,7 @@ public:
 
 private:
     void release_pictures() {
-        for (SDL_Texture** t : {&held_, &trail_, &built_, &page_picture_})
+        for (SDL_Texture** t : {&held_, &trail_, &built_, &page_picture_, &side_blur_, &side_blur_mid_})
             if (*t) SDL_DestroyTexture(*t), *t = nullptr;
     }
     // Another screen over the menus (a race, a photo shoot, the saves, our controls): they are not drawn under it, so
@@ -706,7 +706,8 @@ private:
             SDL_FRect shown{};
             const float pixels = SDL_GetRenderLogicalPresentationRect(r, &shown) && shown.w > 0 ? shown.w / float(Ui::kWidth) : 1.0f;
             const int tw = std::max(1, int(640 * scale * pixels + 0.5f)), th = std::max(1, int(480 * scale * pixels + 0.5f));
-            const bool own = (hold || tp.trail || tp.blocks || (cars_ && cars_->fading())) && page_target(page_picture_, tw, th);
+            const bool wide_fill = x > 0.5f;
+            const bool own = (wide_fill || hold || tp.trail || tp.blocks || (cars_ && cars_->fading())) && page_target(page_picture_, tw, th);
             SDL_Texture* before = SDL_GetRenderTarget(r);
             const float ox = own ? 0 : x, ps = own ? float(tw) / 640 : scale;
             if (own) {
@@ -736,10 +737,14 @@ private:
                 draw_trail(tp, ps, frozen);
                 if (cursor_trails) draw_cursor(0, ps);
                 SDL_SetRenderTarget(r, before);
-                const SDL_FRect dst{x, 0, 640 * scale, 480 * scale};
-                SDL_SetTextureBlendMode(page_picture_, SDL_BLENDMODE_NONE);
-                SDL_SetTextureAlphaMod(page_picture_, 255);
-                SDL_RenderTexture(r, page_picture_, nullptr, &dst);
+                if (wide_fill) {
+                    draw_wide_feathered_page(r, page_picture_, x, scale, ui.width(), float(Ui::kHeight));
+                } else {
+                    const SDL_FRect dst{x, 0, 640 * scale, 480 * scale};
+                    SDL_SetTextureBlendMode(page_picture_, SDL_BLENDMODE_NONE);
+                    SDL_SetTextureAlphaMod(page_picture_, 255);
+                    SDL_RenderTexture(r, page_picture_, nullptr, &dst);
+                }
                 if (hold) loading_->keep(page_picture_);
             }
             if (cursor && !cursor_trails) draw_cursor(x, scale);
@@ -763,7 +768,11 @@ private:
                     timed_ = 0, draw_ms_ = frame_ms_ = frame_max_ = 0, last_frame_ = 0, uneven_ = 0;
                 }
             }
-            if (const float cover = runtime_->fade_cover(); cover > 0) ui.fill(x, 0, 640 * scale, 480 * scale, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
+            if (const float cover = runtime_->fade_cover(); cover > 0) {
+                const float cx = wide_fill ? 0.0f : x;
+                const float cw = wide_fill ? ui.width() : 640 * scale;
+                ui.fill(cx, 0, cw, 480 * scale, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
+            }
             if (loading_) loading_->draw(x, scale);
         }
         // What the scripts did, beside the page (the game itself: only what stopped them).
@@ -1180,6 +1189,106 @@ private:
         return t != nullptr;
     }
 
+    // ---- Opsi C seamless full-screen cover blur + per-vertex feathered 4:3 center (matches reference screenshot) -------
+    void draw_wide_feathered_page(SDL_Renderer* r, SDL_Texture* src, float x, float scale, float ui_w, float ui_h) {
+        if (!src) return;
+        // 1. High-resolution multi-stage hardware bilinear downsample (full -> 320x240 -> 160x120)
+        //    so wide-screen blurred video sides stay clean, silky, and non-blocky.
+        const int mw = 320, mh = 240;
+        const int bw = 160, bh = 120;
+        if (!page_target(side_blur_mid_, mw, mh) || !page_target(side_blur_, bw, bh)) {
+            const SDL_FRect dst{x, 0.0f, 640.0f * scale, 480.0f * scale};
+            SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+            SDL_SetTextureAlphaMod(src, 255);
+            SDL_RenderTexture(r, src, nullptr, &dst);
+            return;
+        }
+
+        SDL_Texture* prev = SDL_GetRenderTarget(r);
+        SDL_SetRenderTarget(r, side_blur_mid_);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+        SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(src, 255);
+        SDL_SetTextureColorMod(src, 255, 255, 255);
+        SDL_RenderTexture(r, src, nullptr, nullptr);
+
+        SDL_SetRenderTarget(r, side_blur_);
+        SDL_SetTextureBlendMode(side_blur_mid_, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(side_blur_mid_, 255);
+        SDL_SetTextureColorMod(side_blur_mid_, 255, 255, 255);
+        SDL_RenderTexture(r, side_blur_mid_, nullptr, nullptr);
+        SDL_SetRenderTarget(r, prev);
+
+        // 2. Full-screen aspect-fill (cover) draw of the blurred background — zero darkening, exact silhouette continuity.
+        const float bg_w = ui_w;
+        const float bg_h = bg_w * (480.0f / 640.0f);
+        const float bg_y = (ui_h - bg_h) * 0.5f;
+        const SDL_FRect bg_dst{0.0f, bg_y, bg_w, bg_h};
+        SDL_SetTextureBlendMode(side_blur_, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(side_blur_, 255);
+        SDL_SetTextureColorMod(side_blur_, 255, 255, 255);
+        SDL_RenderTexture(r, side_blur_, nullptr, &bg_dst);
+
+        // 3. Draw sharp 4:3 center with hardware-interpolated feathered left & right edges (alpha 0 -> 1)
+        //    so there is ZERO hard vertical border line between center and blurred background.
+        const float center_w = 640.0f * scale;
+        const float center_h = 480.0f * scale;
+        const float feather_px = 64.0f * scale; // ~10% of 4:3 width on each side
+        const float feather_u = 64.0f / 640.0f;
+
+        // Solid crisp inner core
+        const SDL_FRect src_mid{float(src->w) * feather_u, 0.0f, float(src->w) * (1.0f - 2.0f * feather_u), float(src->h)};
+        const SDL_FRect dst_mid{x + feather_px, 0.0f, center_w - 2.0f * feather_px, center_h};
+        SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(src, 255);
+        SDL_RenderTexture(r, src, &src_mid, &dst_mid);
+
+        // Smooth 3-stop feathered left & right edge bands (smoothstep-like alpha 0 -> 0.5 -> 1)
+        SDL_SetTextureBlendMode(src, SDL_BLENDMODE_BLEND);
+        const SDL_FColor c0{1.0f, 1.0f, 1.0f, 0.0f};
+        const SDL_FColor cm{1.0f, 1.0f, 1.0f, 0.45f};
+        const SDL_FColor c1{1.0f, 1.0f, 1.0f, 1.0f};
+        const float half_px = feather_px * 0.5f;
+        const float half_u = feather_u * 0.5f;
+
+        const SDL_Vertex left_v[12] = {
+            {{x, 0.0f}, c0, {0.0f, 0.0f}},
+            {{x + half_px, 0.0f}, cm, {half_u, 0.0f}},
+            {{x + half_px, center_h}, cm, {half_u, 1.0f}},
+            {{x, 0.0f}, c0, {0.0f, 0.0f}},
+            {{x + half_px, center_h}, cm, {half_u, 1.0f}},
+            {{x, center_h}, c0, {0.0f, 1.0f}},
+            {{x + half_px, 0.0f}, cm, {half_u, 0.0f}},
+            {{x + feather_px, 0.0f}, c1, {feather_u, 0.0f}},
+            {{x + feather_px, center_h}, c1, {feather_u, 1.0f}},
+            {{x + half_px, 0.0f}, cm, {half_u, 0.0f}},
+            {{x + feather_px, center_h}, c1, {feather_u, 1.0f}},
+            {{x + half_px, center_h}, cm, {half_u, 1.0f}},
+        };
+        SDL_RenderGeometry(r, src, left_v, 12, nullptr, 0);
+
+        const float rx0 = x + center_w - feather_px;
+        const float rxm = rx0 + half_px;
+        const float rx1 = x + center_w;
+        const float ru0 = 1.0f - feather_u;
+        const float rum = ru0 + half_u;
+        const SDL_Vertex right_v[12] = {
+            {{rx0, 0.0f}, c1, {ru0, 0.0f}},
+            {{rxm, 0.0f}, cm, {rum, 0.0f}},
+            {{rxm, center_h}, cm, {rum, 1.0f}},
+            {{rx0, 0.0f}, c1, {ru0, 0.0f}},
+            {{rxm, center_h}, cm, {rum, 1.0f}},
+            {{rx0, center_h}, c1, {ru0, 1.0f}},
+            {{rxm, 0.0f}, cm, {rum, 0.0f}},
+            {{rx1, 0.0f}, c0, {1.0f, 0.0f}},
+            {{rx1, center_h}, c0, {1.0f, 1.0f}},
+            {{rxm, 0.0f}, cm, {rum, 0.0f}},
+            {{rx1, center_h}, c0, {1.0f, 1.0f}},
+            {{rxm, center_h}, cm, {rum, 1.0f}},
+        };
+        SDL_RenderGeometry(r, src, right_v, 12, nullptr, 0);
+    }
+
     // The menus' pointer (menu_cursor.h).
     void draw_cursor(float x, float scale) { cursor_.draw(*runtime_, *live_drawer_, x, scale); }
 
@@ -1237,6 +1346,8 @@ private:
     menu::PointerDrag drag_;
     float page_x_ = 0, page_scale_ = 0;
     SDL_Texture* page_picture_ = nullptr; // the pages as a picture, while something needs it
+    SDL_Texture* side_blur_ = nullptr;     // Opsi C smooth ambient blur target (24x18)
+    SDL_Texture* side_blur_mid_ = nullptr; // Opsi C intermediate downsample target (64x48)
     SDL_Texture* held_ = nullptr; // a block transition's screen
     SDL_Texture* trail_ = nullptr; // a cross transition's last picture
     SDL_Texture* built_ = nullptr; // the next page drawn out of sight (build_next_page)
