@@ -2610,17 +2610,18 @@ void Field::begin_step(bool near_pass) {
             }
         }
     }
-    // Realistic non-ghost DNF & slow-car (blown tire / out of fuel) hazard handling:
-    // 1) Any DNF car or severely slow car (crawling <16 m/s on track outside pits, AI or Player)
-    //    warns approaching AI cars up to kHazardRange behind to brake early and steer around cleanly.
-    // 2) Crawling cars pull off CourseLines::kMain after 0.5 s (30 ticks), limp to pit only if within
-    //    min(45% lap, 1200 m) of pit entry (up to 30 s), otherwise retire cleanly after 5 s (300 ticks).
-    // 3) Retired cars evacuate after 6 s when >120 m from player, 9 s if stopped (<2 m/s), or 15 s max.
+    // Realistic non-ghost DNF & slow-car (blown tire / out of fuel / mechanical) hazard handling:
+    // 1) Inspect each car's actual condition (tire wear_grip, tire_out mark, traffic, cornering, recovery).
+    // 2) Normal cornering, braking, or traffic queues are NEVER treated as crawling hazards or retired.
+    // 3) Truly crippled/crawling cars (<10.5 m/s outside corners/traffic) pull off CourseLines::kMain after 0.5 s,
+    //    limp to pit if within min(45% lap, 1200 m) of pit entry, or retire cleanly (6 s if tire worn/critical,
+    //    20 s if tires healthy and stalled/crawling, 10 s if stopped <2.5 m/s).
+    // 4) Retired cars evacuate after 6 s when >120 m from player, 9 s if stopped (<2 m/s), or 15 s max.
     if ((pace_.ai_mode == AiMode::Enhanced || pace_.tier != AiTier::Exact) && session_->size() > 0) {
         const float lap_len = lines_.lap();
         const race::CarState& pst = session_->state(0);
-        const bool race_started = clock_ / 3u > 8000u; // (milliseconds: past the getaway)
-        constexpr float kHazardRange = 250.0f;          // (80 m/s to a stop at 13 m/s^2)
+        const bool race_started = clock_ / 3u > 15000u; // (15 s: well past standing-start getaway & Turn 1 queue)
+        constexpr float kHazardRange = 250.0f;           // (80 m/s to a stop at 13 m/s^2)
         for (auto& dp : drivers_) {
             if (dp) {
                 dp->enhanced_dnf_hazard = 0;
@@ -2630,13 +2631,48 @@ void Field::begin_step(bool near_pass) {
                 dp->enhanced_hazard_line = -1;
             }
         }
-        // Slow for itself: a hairpin's own speed is not a hazard.
+        struct CarCondition {
+            float min_wear_grip = 1.0f;
+            float avg_wear_grip = 1.0f;
+            u8 max_wear_hud = 0;
+            bool tire_worn = false;
+            bool tire_critical = false;
+            bool in_traffic = false;
+            bool cornering_or_braking = false;
+            bool recovering = false;
+        };
+        const bool wear_enabled = session_->wear_on();
+        const auto assess_condition = [&](const Driver& d) {
+            CarCondition cond;
+            const ex::Car& c = session_->record(d.car);
+            const rules::WearExtra& wex = session_->extra(d.car).wear;
+            float sum_g = 0.0f;
+            for (int w = 0; w < 4; ++w) {
+                const float g = std::clamp(c.w[size_t(w)].wear_grip.host(), 0.0f, 1.0f);
+                if (g < cond.min_wear_grip) cond.min_wear_grip = g;
+                sum_g += g;
+                if (wex.hud[size_t(w)] > cond.max_wear_hud) cond.max_wear_hud = wex.hud[size_t(w)];
+            }
+            cond.avg_wear_grip = sum_g * 0.25f;
+            bool lane = false, tire_out = false;
+            if (!session_->marks(d.car, lane, tire_out) && d.car < marks_.size()) tire_out = marks_[d.car][1];
+            if (wear_enabled) {
+                cond.tire_worn = tire_out || cond.min_wear_grip < 0.78f;
+                cond.tire_critical = cond.min_wear_grip < 0.65f || (tire_out && cond.min_wear_grip < 0.75f);
+            }
+            const Near& z = near_[d.car];
+            cond.in_traffic = (z.follow >= 0) || (F(0.05f) < z.contact) || (d.enhanced_dnf_hazard > 0);
+            cond.cornering_or_braking = (d.status != 0) || (d.mode != 0 && std::min(d.v_cur.host(), d.v_next.host()) < 22.0f);
+            cond.recovering = (d.state != 0);
+            return cond;
+        };
+        // Slow for itself: hairpins (~40-65 km/h = 11-18 m/s) are NOT crawling hazards.
         const auto crawling = [&](size_t car, float speed) {
-            if (speed >= 16.0f) return false;
+            if (speed >= 10.5f) return false;
             const Driver* d = drivers_[car].get();
-            if (!d) return true;
+            if (!d) return speed < 6.0f;
             const float plan = std::min(d->v_cur.host(), d->v_next.host());
-            return speed < 5.0f || speed < 0.65f * plan;
+            return speed < 4.0f || (plan > 12.0f && speed < 0.60f * plan);
         };
         auto alert_behind = [&](size_t hazard_car) {
             if (lap_len <= 100.0f) return;
@@ -2662,8 +2698,8 @@ void Field::begin_step(bool near_pass) {
                 }
             }
         };
-        // Also treat player car (index 0) as a hazard if stopped/crawling on track after start.
-        if (race_started && crawling(0, std::fabs(pst.speed)) && !session_->finished(0) && !(session_->record(0).x535 & 0x10)) {
+        // Treat player car (index 0) as a hazard only if genuinely stopped/stalled (<6 m/s) on track after start.
+        if (race_started && std::fabs(pst.speed) < 6.0f && !session_->finished(0) && !(session_->record(0).x535 & 0x10)) {
             alert_behind(0);
         }
         for (auto& dp : drivers_) {
@@ -2672,9 +2708,6 @@ void Field::begin_step(bool near_pass) {
             if (d.enhanced_dnf_hidden) continue;
             const race::CarState& st = session_->state(d.car);
             const float abs_speed = std::fabs(st.speed);
-            const bool is_slow_on_track = race_started && d.control == 2 && d.kind == 0 && d.pit == 0 &&
-                                          d.line != CourseLines::kPitLane && !session_->finished(d.car) &&
-                                          crawling(d.car, abs_speed);
             if (d.enhanced_dnf_retired) {
                 if (d.enhanced_dnf_timer < 2000) ++d.enhanced_dnf_timer;
                 const float dx = st.position.x - pst.position.x;
@@ -2688,11 +2721,20 @@ void Field::begin_step(bool near_pass) {
                     continue;
                 }
                 alert_behind(d.car);
-            } else if (is_slow_on_track) {
-                if (d.state == 0 || abs_speed < 3.0f) {
+                continue;
+            }
+            const bool is_slow_on_track = race_started && d.control == 2 && d.kind == 0 && d.pit == 0 &&
+                                          d.line != CourseLines::kPitLane && !session_->finished(d.car) &&
+                                          crawling(d.car, abs_speed);
+            if (is_slow_on_track) {
+                const CarCondition cond = assess_condition(d);
+                const bool valid_race_slow = cond.in_traffic || cond.cornering_or_braking || cond.recovering;
+                if (!valid_race_slow || abs_speed < 2.5f) {
                     if (d.enhanced_slow_timer < 3000) ++d.enhanced_slow_timer;
+                } else if (d.enhanced_slow_timer > 0 && !cond.tire_critical) {
+                    --d.enhanced_slow_timer;
                 }
-                // Force off CourseLines::kMain after 0.5 s (30 ticks) of crawling so fast cars aren't blocked.
+                // Force off CourseLines::kMain after 0.5 s (30 ticks) of genuine crawling so fast cars aren't blocked.
                 if (d.enhanced_slow_timer >= 30) {
                     d.enhanced_slow_pullover = 1;
                     if (d.line == CourseLines::kMain && d.state == 0 && k::zero == d.blend) {
@@ -2715,17 +2757,23 @@ void Field::begin_step(bool near_pass) {
                         }
                     }
                 }
-                // Limp to pit only if within min(45% lap, 1200 m) of pit entry (max 30 s); otherwise retire after 5 s.
+                // Check car & tire condition before deciding limp-to-pit vs DNF retirement:
+                // - Worn/critical tires: limp if within min(45% lap, 1200 m) of pit entry (max 30 s), else retire after 6 s (360 ticks).
+                // - Healthy tires: only retire if genuinely stalled/crawling outside traffic & corners (10 s if stopped <2.5 m/s, 20 s otherwise).
                 const float dist_to_pit = (lap_len > 200.0f) ? (lap_len - d.s) : 10000.0f;
                 const bool near_pit_entry = lap_len > 200.0f && dist_to_pit <= std::min(lap_len * 0.45f, 1200.0f);
+                const s16 retire_ticks = (cond.tire_critical || cond.tire_worn) ? 360 : (abs_speed < 2.5f ? 600 : 1200);
                 if (near_pit_entry && d.enhanced_slow_timer < 1800) {
                     d.pit = 1;
-                } else if (d.enhanced_slow_timer >= 300) {
+                } else if (d.enhanced_slow_timer >= retire_ticks) {
                     finish(d.car, 1); // coast down & retire cleanly off-line
                     d.enhanced_dnf_retired = 1;
                     d.enhanced_dnf_timer = 0;
                 }
-                alert_behind(d.car);
+                // Only warn cars behind as a hazard if genuinely stalled (<4.5 m/s) or crippled (not normal traffic/cornering).
+                if (abs_speed < 4.5f || cond.tire_critical || !valid_race_slow) {
+                    alert_behind(d.car);
+                }
             } else {
                 if (d.enhanced_slow_timer > 0) {
                     d.enhanced_slow_timer = std::max<s16>(0, s16(d.enhanced_slow_timer - 2));
