@@ -620,8 +620,6 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
     size_t last_external = draws.size();
     bool has_row_icon[6]{};
     float row_icon_x[6]{}, row_icon_y[6]{}, row_icon_a[6]{};
-    bool has_chip[6]{};
-    float chip_x[6]{}, chip_y[6]{};
     for (size_t i = 0; i < draws.size(); ++i) {
         if (!draws[i].external.empty()) {
             if (on_externals) last_external = i;
@@ -633,12 +631,6 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                     row_icon_y[k] = draws[i].m[5];
                     row_icon_a[k] = std::clamp(draws[i].mul[3], 0.0f, 1.0f);
                 }
-            }
-            if (skip_monitor_pos && draws[i].external == "chip") {
-                const int k = std::clamp(int(std::lround((draws[i].m[5] - 189.0f) / 32.0f)), 0, 5);
-                has_chip[k] = true;
-                chip_x[k] = draws[i].m[4];
-                chip_y[k] = draws[i].m[5];
             }
         }
     }
@@ -712,24 +704,6 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
                 }
                 if (is_baked_digit) continue;
             }
-            // On B-Spec Race Monitor, skip baked 1..6 Pos. digit shapes directly left of each row's paint chip
-            // so real 1..32 / red DNF numbers render cleanly without an opaque draw_box cover.
-            if (skip_monitor_pos) {
-                bool is_monitor_pos = false;
-                const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
-                const float dw = x1 - x0, dh = y1 - y0;
-                if (dw <= 56.0f && dh <= 38.0f) {
-                    for (int k = 0; k < 6; ++k) {
-                        if (!has_chip[k]) continue;
-                        if (cx >= chip_x[k] - 62.0f && cx <= chip_x[k] - 6.0f &&
-                            std::fabs(cy - chip_y[k]) <= 17.0f) {
-                            is_monitor_pos = true;
-                            break;
-                        }
-                    }
-                }
-                if (is_monitor_pos) continue;
-            }
             // (A shape over the whole 640 x 480 covers the whole picture: the results page's fade to black, the Race Monitor's background.)
             const bool whole = x0 <= 0.5f && x1 >= 639.5f && y0 <= 0.5f && y1 >= 479.5f;
             for (const race::StrobeMovie::Point& p : d.group->triangles) {
@@ -793,23 +767,6 @@ void RaceHud::draw_movie(const race::StrobeMovie& movie, const race::StrobePlaye
             }
             const int align = t.align == 2 ? 1 : t.align == 1 ? 2 : 0;
             std::string words = word(d.words);
-            if (skip_monitor_pos) {
-                const size_t fs = words.find_first_not_of(" \t\r\n");
-                const size_t ls = words.find_last_not_of(" \t\r\n");
-                if (fs != std::string::npos && fs == ls && words[fs] >= '1' && words[fs] <= '6') {
-                    const float tcy = by + bh * 0.5f;
-                    bool in_pos_col = false;
-                    for (int k = 0; k < 6; ++k) {
-                        if (!has_chip[k]) continue;
-                        if (bx <= chip_x[k] - 6.0f && bx + bw >= chip_x[k] - 62.0f &&
-                            std::fabs(tcy - chip_y[k]) <= 17.0f) {
-                            in_pos_col = true;
-                            break;
-                        }
-                    }
-                    if (in_pos_col) continue;
-                }
-            }
             if (pos_offset > 0 && words.size() == 1 && words[0] >= '1' && words[0] <= '6')
                 words = std::to_string(int(words[0] - '0') + pos_offset);
             menu::TextLayout lay = menu::layout_menu_text_in(words, st, bx, by, bw, bh, align);

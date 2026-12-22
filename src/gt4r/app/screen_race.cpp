@@ -5556,8 +5556,8 @@ public:
                         const size_t car = race_->flow().order()[ord_row];
                         hud_->draw_chip(e.x - 5, e.y - 16, 10, 32, race_->world().paint_chip(car));
                         const bool is_dnf = race_->world().is_dnf_retired(car);
-                        // Baked 1..6 digits in racemonitor.strb are skipped inside draw_movie(); draw real 1..32 / DNF cleanly centered under Pos.
-                        hud_->draw_position_tag(e.x - 30.0f, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity, 0.95f);
+                        // The movie's baked 1..6 are gone (load_monitor_movie): 1..32 / DNF where they were.
+                        hud_->draw_position_tag(e.x + monitor_pos_dx_, e.y, is_dnf ? "DNF" : std::to_string(ord_row + 1), is_dnf, car == race_->focused(), e.opacity, 0.95f);
                         // Replace hidden A-F grid letter next to the car name with its real starting grid number (1..32), spaced cleanly for 2 digits.
                         const int gnum = race_->grid_place(car) + 1;
                         hud_->draw_position_tag(e.x + 174.0f, e.y, std::to_string(gnum), false, car == race_->focused(), e.opacity * 0.92f, 0.62f);
@@ -5758,8 +5758,14 @@ private:
     bool load_monitor_movie(App& app) {
         if (!monitor_movie_) {
             try {
-                if (const std::optional<Bytes> file = app.vfs()->read("menu/common/racemonitor.strb"); file && race::StrobeMovie::is_movie(*file))
-                    monitor_movie_ = std::make_shared<const race::StrobeMovie>(race::StrobeMovie::parse(*file));
+                if (const std::optional<Bytes> file = app.vfs()->read("menu/common/racemonitor.strb"); file && race::StrobeMovie::is_movie(*file)) {
+                    auto movie = std::make_shared<race::StrobeMovie>(race::StrobeMovie::parse(*file));
+                    // The Pos. column's baked 1..6 come out here; the rows draw 1..32 / DNF there.
+                    const race::MonitorPosStrip pos = race::strip_monitor_pos(movie);
+                    monitor_pos_dx_ = pos.dx;
+                    if (pos.rows != 0x3F) LOG_WARN("Race monitor: Pos. digits: %d removed, rows %02x; left:%s", pos.removed, pos.rows, pos.left.c_str());
+                    monitor_movie_ = std::move(movie);
+                }
             } catch (const std::exception& e) {
                 LOG_WARN("Race monitor: %s", e.what());
             }
@@ -8700,6 +8706,7 @@ private:
     bool pit_open_ = false, pit_touched_ = false;
     std::array<gt3r::UiRect, 5> pit_btn_rects_{};
     std::unique_ptr<race::StrobePlayer> monitor_; // B-spec's Race Monitor, while it is up
+    float monitor_pos_dx_ = -30.0f;               // the Pos. column from a row's paint chip (strip_monitor_pos)
     int monitor_scroll_ = 0;                      // B-spec Race Monitor 1-row sliding window start (0..N-6)
     int monitor_speed_ = 1;                       // its view speed (the monitor's +0x74): the race's steps a frame while it is up
     bool monitor_map_ = true;                     // the course map shown (the monitor's +0x70: MAP_PANEL), else the rows' L / P / Best
