@@ -73,17 +73,6 @@ bool host_lan(Session& s, int port, const std::string& name, std::string* error)
 
 } // namespace
 
-std::string online_server(const gt3r::IniDocument& cfg) {
-    const std::optional<std::string> s = cfg.get("online", "server");
-    if (!s) return kOfferedServer;
-    std::string server(gt3r::trim(*s));
-    // Existing SpecII installs can carry the shared GT4R default in config.ini. Treat that
-    // exact old default as the SpecII relay, while preserving a player's custom relay choice.
-    const std::string old_default = gt3r::to_lower(server);
-    if (old_default == "gt3r.gameversions.com" || old_default == "gt3r.gameversions.com:47631") return kOfferedServer;
-    return server;
-}
-
 bool online_setup(App& app) {
     if (!app.disc() || !app.db() || !app.vfs()) return false;
     const std::optional<rv::OnlineDisc> disc = net::online_disc(app.disc()->info());

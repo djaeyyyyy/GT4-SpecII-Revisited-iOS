@@ -46,14 +46,11 @@ class OnlineLobbyScreen : public Screen, public gt3r::OnlineLobby {
 public:
     OnlineLobbyScreen(App& app, menu::Runtime& rt) : app_(app), rt_(rt) {
         available_ = online_setup(app);
-        // The shared engine reads [online] server directly from config. Upgrade copies whose
-        // saved value is still its old GT3R default before it initializes the lobby controls.
-        if (const std::optional<std::string> saved = app.config().get("online", "server")) {
-            const std::string old_default = gt3r::to_lower(std::string(gt3r::trim(*saved)));
-            if (old_default == "gt3r.gameversions.com" || old_default == "gt3r.gameversions.com:47631") {
-                app.config().set("online", "server", kOfferedServer);
-                app.save_config();
-            }
+        // The shared engine reads [online] server directly from config: a former default saved there becomes today's
+        // before it fills the lobby's rows (online_server reads it so too).
+        if (const std::optional<std::string> saved = app.config().get("online", "server"); saved && former_offered_server(*saved)) {
+            app.config().set("online", "server", kOfferedServer);
+            app.save_config();
         }
         net::Lobby& l = net::lobby();
         l.observe = [this](const rv::Event& e) { session_event(e); };
@@ -658,11 +655,17 @@ private:
         }
     }
 
+    // The relay whose lobbies the list shows: the one chosen now (browse asks for its lobbies), or every relay with none.
+    std::string browsed_relay() const {
+        const std::string server = online_server(app_.config());
+        return server.empty() ? "every relay" : server;
+    }
+
     void render_internet_lobbies(Ui& ui) {
         const std::vector<net::DirectoryLobby> lobbies = internet_lobbies();
         const bool more = internet_offset_ + net::RelayDirectory::kPageSize < net::relay_directory().total();
         const std::string hint = net::relay_directory().error().empty()
-                                     ? std::to_string(net::relay_directory().total()) + " public lobbies on " + kOfferedServer
+                                     ? std::to_string(net::relay_directory().total()) + " public lobbies on " + browsed_relay()
                                      : Ui::clip(net::relay_directory().error(), 220);
         ui.fill(0, 20, Ui::kWidth, Ui::kHeight - 36, colors::kBackground);
         themed_header(ui, "INTERNET LOBBIES", hint, kBlue);
@@ -677,7 +680,7 @@ private:
         }
         const int refresh = int(lobbies.size());
         draw_row(ui, refresh, kListY + float(refresh) * kListH, refresh == internet_sel_, "Refresh lobby list",
-                 "Scan " + std::string(kOfferedServer), true, false, 400, 620, 0, {}, colors::kDim, 20, {&kBlue});
+                 "Scan " + browsed_relay(), true, false, 400, 620, 0, {}, colors::kDim, 20, {&kBlue});
         int next = refresh + 1;
         if (more) {
             draw_row(ui, next, kListY + float(next) * kListH, next == internet_sel_, "More lobbies",

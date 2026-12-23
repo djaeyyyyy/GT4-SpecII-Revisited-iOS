@@ -81,7 +81,8 @@ bool Scoreboard::may_upload(App& app) {
     const char* directory = std::getenv("GT4R_DIRECTORY_HOST");
     if (app.scripted() && !(directory && *directory)) return false;
     // (Every Spec II disc: made from the USA or the Japan / South Korea Online Beta, with or without the PSP cars patch.)
-    return enabled(app) && named(app) && net::can_sign_laps() && app.disc() && app.disc()->info().specii && app.db() && app.vfs() && !laps_modded(app);
+    // (No name yet still counts: the run gets its ticket and, after it, the game asks for a name: race screen ask_best_lap.)
+    return enabled(app) && net::can_sign_laps() && app.disc() && app.disc()->info().specii && app.db() && app.vfs() && !laps_modded(app);
 }
 
 void Scoreboard::start_run(App& app, const std::string& course, const std::string& car) {
@@ -91,24 +92,42 @@ void Scoreboard::start_run(App& app, const std::string& course, const std::strin
 
 std::optional<net::BestLap> Scoreboard::candidate(App& app, const std::string& sequence, const std::string& course, const menu::RaceResult& r,
                                                   const std::vector<u32>& laps) {
-    if (!may_upload(app) || !menu::scoreboard_run(sequence, r)) return std::nullopt;
+    // (each reason a run is not offered is logged: a player's "it never asked" can be traced in gt4r.log)
+    const auto no = [&](const char* why, const char* tell = nullptr) -> std::optional<net::BestLap> {
+        LOG_INFO("Scoreboard: %s run on %s not offered: %s", sequence.c_str(), course.c_str(), why);
+        if (tell) told = tell, told_ms = gt3r::net::now_ms(); // (the player is told why, after the race as other notices)
+        return std::nullopt;
+    };
+    if (!enabled(app)) return std::nullopt; // (turned off: nothing to say)
+    if (!menu::scoreboard_run(sequence, r)) return no("not a run the board takes (or no lap finished)");
+    if (!may_upload(app)) {
+        if (laps_modded(app))
+            return no("a mod changes cars' data or courses", "Not for the leaderboard: a mod that changes cars' data or tracks is turned on");
+        return no("not a signed build, or not a Spec II disc");
+    }
     net::BestLap lap;
     for (const menu::RaceResult::Finisher& f : r.order)
         if (f.entry == 0) lap.car = f.car;
-    if (course.empty() || lap.car.empty() || app.db()->mod_cars().def(lap.car)) return std::nullopt;
+    if (course.empty() || lap.car.empty()) return no("its track or car is not known");
+    if (app.db()->mod_cars().def(lap.car)) return no("a mod car", "Not for the leaderboard: mod cars cannot go on it");
     lap.disc = "gt4:" + app.disc()->info().digest; // (by the disc's files: the website keeps it with the time)
     lap.course = course, lap.time_ms = r.best_lap_ms;
-    if (!r.equipment) return std::nullopt; // (its tuning is not known)
+    if (!r.equipment) return no("the car's parts are not known");
     lap.tune = tuning(app, lap.car, *r.equipment);
     // The run's laps hold its best (the flow's own best lap, taken at the line as these are).
     lap.laps = laps;
-    if (std::find(lap.laps.begin(), lap.laps.end(), lap.time_ms) == lap.laps.end()) return std::nullopt;
+    if (std::find(lap.laps.begin(), lap.laps.end(), lap.time_ms) == lap.laps.end()) {
+        std::string list;
+        for (u32 ms : laps) list += " " + std::to_string(ms);
+        LOG_INFO("Scoreboard: best lap %u, the run's laps:%s", r.best_lap_ms, list.c_str());
+        return no("its best lap is not among the run's laps");
+    }
     if (const net::RaceTicket& t = net::race_ticket(); t.state() == net::RaceTicket::State::Ready && t.is_for(course, lap.car)) lap.ticket = t.ticket();
     lap.player = player_id(app);
     lap.name = player_name(app), lap.version = net::this_version().to_string();
     const std::string sent = app.config().get(kSection, sent_key(lap)).value_or(""); // "<ms> <name>"
     const int ms = std::atoi(sent.c_str());
-    if (ms > 0 && lap.time_ms >= u32(ms) && sent == std::to_string(ms) + " " + lap.name) return std::nullopt;
+    if (ms > 0 && lap.time_ms >= u32(ms) && sent == std::to_string(ms) + " " + lap.name) return no("not faster than the lap already uploaded");
     return lap;
 }
 
