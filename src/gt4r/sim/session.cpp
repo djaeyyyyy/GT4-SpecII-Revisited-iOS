@@ -271,36 +271,93 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
             at = road_->grid[size_t(want)]; // (the place as the road has it: the set-up's query finds the road from 5 m above)
         } else if (size_t(want) >= places.size()) {
             const size_t n = places.size();
-            if (n >= 2) {
-                // Match the 2-column staggered/zigzag pattern and longitudinal row spacing of grid slots 1..6.
+            const size_t ref_idx = [&]() -> size_t {
+                if (n < 2) return 0;
                 const size_t parity = size_t(want) & 1u;
-                size_t ref_idx = n - 1;
-                if ((ref_idx & 1u) != parity && n >= 2) --ref_idx;
-                at = places[ref_idx];
+                size_t idx = n - 1;
+                if ((idx & 1u) != parity) --idx;
+                return idx;
+            }();
+            at = places[ref_idx];
+            float row_step = 16.0f;
+            float back = 8.0f * float(want);
+            if (n >= 2) {
                 const float fx = std::sin(at.heading), fz = std::cos(at.heading);
-                float row_step = 16.0f;
                 if (n >= 4) {
                     const size_t prev_same = ref_idx - 2;
                     const float dx = places[prev_same].pos.x - places[ref_idx].pos.x;
                     const float dz = places[prev_same].pos.z - places[ref_idx].pos.z;
                     const float proj = dx * fx + dz * fz;
-                    if (proj > 4.0f) row_step = proj;
+                    if (proj > 4.0f) row_step = std::clamp(proj, 8.0f, 24.0f);
                 } else {
                     const float dx = places[0].pos.x - places[1].pos.x;
                     const float dz = places[0].pos.z - places[1].pos.z;
                     const float proj = std::fabs(dx * fx + dz * fz);
-                    if (proj > 2.0f) row_step = proj * 2.0f;
+                    if (proj > 2.0f) row_step = std::clamp(proj * 2.0f, 8.0f, 24.0f);
                 }
                 const float extra_rows = float((size_t(want) - ref_idx) / 2);
-                const float back = row_step * extra_rows;
-                at.pos.x -= fx * back, at.pos.z -= fz * back;
-            } else {
-                at = places[0];
-                const float back = 8.0f * float(want);
-                at.pos.x -= std::sin(at.heading) * back, at.pos.z -= std::cos(at.heading) * back;
+                back = row_step * extra_rows;
             }
-            GroundHit h;
-            if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
+            // Follow the actual curved road centerline (works on curved/hilly grids like Tokyo R246, Opera Paris, Nurburgring)
+            // instead of projecting straight back off the asphalt into walls/ground for slots 16..32.
+            bool placed_on_curve = false;
+            float ref_v = 0.0f;
+            if (road_->length > 10.0f && ground_->distance_along(places[ref_idx].pos, ref_v)) {
+                Vec3 ref_mid, ref_dir, ref_road_mid;
+                ground_->middle_at(ref_v, ref_mid, ref_dir);
+                const float ref_dl = std::hypot(ref_dir.x, ref_dir.z);
+                if (ref_dl > 1e-4f) {
+                    ref_dir.x /= ref_dl, ref_dir.z /= ref_dl;
+                    float ref_width = 0.0f;
+                    if (ground_->road_middle(ref_v, start.material, ref_mid, ref_road_mid, &ref_width))
+                        ref_mid = ref_road_mid;
+                    // Continuous perpendicular vector in XZ plane (preserves left/right side through any curve).
+                    float lat = 0.0f;
+                    if (n >= 2) {
+                        const float ref_px = ref_dir.z, ref_pz = -ref_dir.x;
+                        lat = (places[ref_idx].pos.x - ref_mid.x) * ref_px + (places[ref_idx].pos.z - ref_mid.z) * ref_pz;
+                    }
+                    float target_v = std::fmod(ref_v - back, road_->length);
+                    if (target_v < 0.0f) target_v += road_->length;
+                    Vec3 mid, dir, road_mid;
+                    ground_->middle_at(target_v, mid, dir);
+                    const float dl = std::hypot(dir.x, dir.z);
+                    if (dl > 1e-4f) {
+                        dir.x /= dl, dir.z /= dl;
+                        float width = 0.0f;
+                        const bool has_road = ground_->road_middle(target_v, start.material, mid, road_mid, &width);
+                        if (has_road) mid = road_mid;
+                        // Clamp lateral offset inside the actual asphalt width so cars stay centered on narrow/curved tracks.
+                        float clamped_lat = lat;
+                        if (has_road && width > 2.5f) {
+                            const float max_lat = std::max(0.0f, width * 0.5f - 1.6f);
+                            clamped_lat = std::clamp(lat, -max_lat, max_lat);
+                        } else {
+                            clamped_lat = std::clamp(lat, -3.0f, 3.0f);
+                        }
+                        const float px = dir.z, pz = -dir.x;
+                        at.pos = {mid.x + px * clamped_lat, mid.y, mid.z + pz * clamped_lat};
+                        // Nudge away from concrete walls if an asymmetric barrier sits close to the clamped lane.
+                        RoadGround::WallHit wh;
+                        if (ground_->nearest_wall(at.pos, 1.5f, wh) && wh.distance < 1.4f) {
+                            const float push = 1.4f - wh.distance;
+                            at.pos.x += wh.normal.x * push;
+                            at.pos.z += wh.normal.z * push;
+                        }
+                        at.heading = std::atan2(dir.x, dir.z);
+                        GroundHit h;
+                        if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
+                        else if (ground_->at_place(mid, h)) at.pos.y = h.point.y;
+                        placed_on_curve = true;
+                    }
+                }
+            }
+            if (!placed_on_curve) {
+                const float fx = std::sin(at.heading), fz = std::cos(at.heading);
+                at.pos.x -= fx * back, at.pos.z -= fz * back;
+                GroundHit h;
+                if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;
+            }
         }
         if (prologue_ && kind == 0 && !e.place && !road_->grid.empty()) at.heading = road_->grid[0].heading; // (0x3B6D5C: every car the first place's)
         if (e.line_start) at.pos = {e.line_start->x.host(), e.line_start->z.host(), -e.line_start->y.host()}, at.heading = (e.line_start->heading - kPi).host();
@@ -889,6 +946,11 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
                 const u16 hold = c.hold;
                 if (i < pit_by_caller_.size() && pit_by_caller_[i]) c.hold = 0;
                 rules::prep(c, g, l, tables_, grip);
+                if (wet_grip_scale_ < 0.999f) {
+                    const F ws(wet_grip_scale_);
+                    for (int w = 0; w < l.count && w < 4; ++w)
+                        c.w[size_t(w)].peak_force = c.w[size_t(w)].peak_force * ws;
+                }
                 c.hold = hold;
             }
         } else { // phases 1 and 4 (0x3B2480: Gran Turismo 4's 0x343ED0; 0x3BF608: Prologue's)
