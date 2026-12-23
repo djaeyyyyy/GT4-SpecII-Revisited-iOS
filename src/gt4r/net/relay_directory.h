@@ -66,5 +66,7 @@ private:
 };
 
 RelayDirectory& relay_directory();
+// A relay as the directory knows it: lower case, without the default port (an IPv6 address in [] keeps its port).
+std::string directory_relay(const std::string& relay);
 
 } // namespace gt4r::net

@@ -17,7 +17,7 @@ namespace {
 
 namespace rv = gt3r::net;
 constexpr char kMagic[] = {'G', 'T', '4', 'D'};
-constexpr u8 kVersion = 1, kChallenge = 6, kError = 7, kSubmitTime = 8, kTimeResult = 9, kTicketRequest = 10, kTicket = 11;
+constexpr u8 kVersion = 1, kChallenge = 6, kError = 7, kSubmitTime = 8, kTimeResult = 9, kTicketRequest = 10, kTicket = 11, kBoardRequest = 12, kBoard = 13;
 constexpr size_t kRequestSize = 1200, kMaxLaps = 200;
 
 // This build's key, as cmake/scores_key.cmake scrambled it (byte i at (i * 13 + 5) % 32, XORed with its place's mask).
@@ -132,6 +132,75 @@ void RaceTicket::poll() {
             if (!r.ok()) continue;
             state_ = status == 1 && !ticket.empty() ? State::Ready : State::Failed;
             ticket_ = std::move(ticket);
+        }
+    }
+    if (state_ != State::Asking) return socket_.close();
+    const double now = rv::now_ms();
+    if (now - started_ms_ >= TimeUpload::kGiveUpMs) state_ = State::Failed, socket_.close();
+    else if (now - sent_ms_ >= TimeUpload::kRetryMs) send();
+}
+
+void BoardQuery::start(std::string course, Tune tune) {
+    course_ = std::move(course), tune_ = tune;
+    rows_.clear(), state_ = State::Asking, started_ms_ = rv::now_ms();
+    std::string why;
+    socket_.close();
+    if ((!address_.valid() && !rv::resolve(directory_host(server_), RelayDirectory::kPort, address_, &why)) || !socket_.open_for(address_, &why)) {
+        state_ = State::Failed;
+        return;
+    }
+    send();
+}
+
+void BoardQuery::send() {
+    rv::Writer w;
+    begin(w, kBoardRequest, cookie_);
+    w.str(course_), w.u8_(u8(tune_)), w.u16_(u16(rows_.size()));
+    if (w.data.size() < kRequestSize) w.data.resize(kRequestSize, 0);
+    socket_.send_to(address_, w.data);
+    sent_ms_ = rv::now_ms();
+}
+
+bool BoardQuery::read_answer(ByteSpan body, u8& status, u16& total, u16& offset, std::vector<Row>& rows) {
+    rv::Reader r(body);
+    status = r.u8_(), total = r.u16_(), offset = r.u16_();
+    const u8 count = r.u8_();
+    std::vector<Row> got(count);
+    for (Row& row : got) {
+        row.course = r.str(), row.course_name = r.str(), row.player = r.str(), row.car_name = r.str();
+        row.time_ms = r.u32_(), row.tuned = r.u8_() != 0;
+    }
+    if (!r.ok()) return false;
+    rows = std::move(got);
+    return true;
+}
+
+void BoardQuery::poll() {
+    if (state_ != State::Asking) return;
+    u8 bytes[1400];
+    for (int i = 0; i < 8 && state_ == State::Asking; ++i) {
+        rv::Address from;
+        const size_t n = socket_.recv_from(from, bytes, sizeof bytes);
+        if (n == 0) break;
+        if (from != address_ || n < 14 || std::memcmp(bytes, kMagic, 4) != 0 || bytes[4] != kVersion) continue;
+        rv::Reader r(ByteSpan(bytes + 6, n - 6));
+        const u64 cookie = rv::get_u64(r);
+        if (!r.ok()) continue;
+        if (bytes[5] == kChallenge) {
+            if (cookie != cookie_) cookie_ = cookie, send();
+        } else if (bytes[5] == kError) {
+            state_ = State::Failed;
+        } else if (bytes[5] == kBoard) {
+            u8 status = 0;
+            u16 total = 0, offset = 0;
+            std::vector<Row> got;
+            if (!read_answer(ByteSpan(bytes + 14, n - 14), status, total, offset, got)) continue;
+            if (status != 1) { state_ = State::Failed; break; }
+            if (offset != rows_.size()) continue; // (an answer to an earlier ask)
+            for (Row& row : got) rows_.push_back(std::move(row));
+            if (got.empty() || rows_.size() >= total || rows_.size() >= kMaxRows) state_ = State::Ready;
+            else send(); // (the next part)
+            started_ms_ = rv::now_ms();
         }
     }
     if (state_ != State::Asking) return socket_.close();

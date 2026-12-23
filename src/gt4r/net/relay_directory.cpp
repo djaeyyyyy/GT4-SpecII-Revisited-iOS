@@ -4,6 +4,7 @@
 #include "net/rendezvous.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 
@@ -30,6 +31,20 @@ rv::Writer begin(u8 type, u64 cookie) {
 }
 
 } // namespace
+
+std::string directory_relay(const std::string& relay) {
+    // The directory matches relays by their text: one relay is written one way whatever the player typed
+    // ("Relay.GTMods.site", "relay.gtmods.site:47631" and "relay.gtmods.site" list each other's lobbies).
+    std::string s = relay;
+    s.erase(0, s.find_first_not_of(" \t"));
+    s.erase(s.find_last_not_of(" \t") + 1);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    const std::string port = ":" + std::to_string(gt3r::net::kDefaultRelayPort);
+    if (s.size() > port.size() && s.compare(s.size() - port.size(), port.size(), port) == 0 && s.find(']') == std::string::npos &&
+        s.find(':') == s.size() - port.size())
+        s.resize(s.size() - port.size());
+    return s.substr(0, 96);
+}
 
 RelayDirectory::RelayDirectory() = default;
 RelayDirectory::~RelayDirectory() = default;
@@ -76,6 +91,7 @@ void RelayDirectory::send_browse() {
 
 void RelayDirectory::publish(DirectoryLobby lobby) {
     lobby.code = rv::normalize_code(lobby.code);
+    lobby.relay = directory_relay(lobby.relay);
     if (!rv::valid_code(lobby.code) || lobby.relay.empty() || lobby.disc.empty()) return;
     if (lobby.players.size() > gt3r::net::kMaxPlayers) lobby.players.resize(gt3r::net::kMaxPlayers);
     lobby.positions.resize(lobby.players.size());
@@ -118,7 +134,7 @@ void RelayDirectory::withdraw() {
 }
 
 void RelayDirectory::browse(const std::string& relay, const std::string& disc, u16 offset) {
-    relay_filter_ = relay.substr(0, 96), disc_filter_ = disc.substr(0, 80);
+    relay_filter_ = directory_relay(relay), disc_filter_ = disc.substr(0, 80);
     offset_ = offset;
     rv::Writer body;
     body.str(relay_filter_), body.str(disc_filter_), body.u16_(offset_);

@@ -58,6 +58,42 @@ private:
     u64 cookie_ = 0;
 };
 
+// The online leaderboard as the directory gives it (BOARD_REQUEST, server/gt4r-directory): one track's 20 fastest, or with no
+// track the fastest of each track, by stock and tuned or both. The rows come in as many answers as they need.
+class BoardQuery {
+public:
+    enum class State { Idle, Asking, Ready, Failed };
+    enum class Tune : u8 { Both = 0, Stock = 1, Tuned = 2 };
+    struct Row {
+        std::string course, course_name, player, car_name;
+        u32 time_ms = 0;
+        bool tuned = false;
+    };
+    static constexpr size_t kMaxRows = 200;
+
+    void set_server(std::string server) { server_ = std::move(server); }
+    void start(std::string course, Tune tune); // course "": the fastest of each track
+    void poll();                               // every frame
+    State state() const { return state_; }
+    const std::vector<Row>& rows() const { return rows_; } // Ready
+    const std::string& course() const { return course_; }
+    Tune tune() const { return tune_; }
+
+    // A BOARD answer's body (after the cookie) into rows: false when it is not one. (Tests.)
+    static bool read_answer(ByteSpan body, u8& status, u16& total, u16& offset, std::vector<Row>& rows);
+
+private:
+    void send();
+    std::string server_, course_;
+    Tune tune_ = Tune::Both;
+    std::vector<Row> rows_;
+    gt3r::net::Address address_;
+    gt3r::net::UdpSocket socket_;
+    State state_ = State::Idle;
+    double started_ms_ = 0, sent_ms_ = 0;
+    u64 cookie_ = 0;
+};
+
 class TimeUpload {
 public:
     enum class State { Idle, Sending, Saved, Slower, Refused, Failed, Held };
