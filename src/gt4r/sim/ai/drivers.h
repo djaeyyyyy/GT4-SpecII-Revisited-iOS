@@ -31,6 +31,10 @@ namespace gt4r {
 class Disc;
 }
 
+namespace gt4r::sim::suspend {
+struct FieldAccess; // (sim/suspend_snapshot.cpp)
+}
+
 namespace gt4r::sim::ai {
 
 namespace prologue {
@@ -105,6 +109,11 @@ struct Pace {
     // The computer drivers' difficulty tier (tier.h). Exact: the program's drivers, bit for bit. Not part of a race record
     // (world_record.cpp), so a record of another tier's race does not replay as it was driven: tiers are for offline races.
     AiTier tier = AiTier::Exact;
+    // With a tier other than Exact only. tier_safety: drivers see slow and stopped cars, go round them, slow for them, and
+    // a slow one leaves the racing line (as in AiMode::Enhanced, but without its retirements). tier_class_profiles: the
+    // tier is adjusted by the car's class (tier.h).
+    bool tier_safety = true;
+    bool tier_class_profiles = true;
 };
 
 // What a driver did, for checks and tools.
@@ -448,6 +457,16 @@ private:
     void traffic(Driver& d);
     // Enhanced only: a car beside or closing from behind on `side` (+1 right, -1 left, 0 either) of the driver's car.
     bool alongside(const Driver& d, float side) const;
+    // The traffic safety layer (AiMode::Enhanced, or a tier with Pace::tier_safety). Never on for Original + Exact.
+    bool safety_on() const { return pace_.ai_mode == AiMode::Enhanced || (pace_.tier != AiTier::Exact && pace_.tier_safety); }
+    // A slow car close ahead in the same lane: this one is queueing, not in trouble itself.
+    bool held_up(const Driver& d) const;
+    // Metres from car `other` to `line` at that car's distance along the course; negative where the line has no point.
+    float line_offset(const Driver& d, int line, size_t other) const;
+    // From the main line to the nearer clear side line. False when not on the main line or no side is clear yet.
+    bool leave_racing_line(Driver& d);
+    // Enhanced: coast down and stop, off the racing line.
+    void retire(Driver& d);
     bool request_line(Driver& d, int line, bool at_once);
     // 0x46B480: line k's place at course distance s (any lap), from the span around point `hint`; false (the outputs
     // kept) where the line has none.
@@ -499,6 +518,7 @@ private:
     u8 limit_player_ = 0, limit_computer_ = 0;
     std::array<u32, 24> soft_{}; // a material's soft flag (the program's table)
 
+    friend struct ::gt4r::sim::suspend::FieldAccess;
 };
 
 } // namespace gt4r::sim::ai
