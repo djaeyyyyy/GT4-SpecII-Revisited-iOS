@@ -946,11 +946,6 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
                 const u16 hold = c.hold;
                 if (i < pit_by_caller_.size() && pit_by_caller_[i]) c.hold = 0;
                 rules::prep(c, g, l, tables_, grip);
-                if (wet_grip_scale_ < 0.999f) {
-                    const F ws(wet_grip_scale_);
-                    for (int w = 0; w < l.count && w < 4; ++w)
-                        c.w[size_t(w)].peak_force = c.w[size_t(w)].peak_force * ws;
-                }
                 c.hold = hold;
             }
         } else { // phases 1 and 4 (0x3B2480: Gran Turismo 4's 0x343ED0; 0x3BF608: Prologue's)
